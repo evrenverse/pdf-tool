@@ -1,0 +1,14 @@
+{
+  "id": "fill-form",
+  "intent": "Fill the company field of a form and verify it.",
+  "workflow": [
+    "field-info",
+    "fill",
+    "read"
+  ],
+  "success_criteria": [
+    "The field is found by its reported name.",
+    "The filled form is written to a separate output.",
+    "The page shows the value."
+  ]
+}

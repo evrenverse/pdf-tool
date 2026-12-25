@@ -35,6 +35,29 @@ def create_fixture(path: Path) -> None:
     document.save()
 
 
+def create_form(path: Path) -> None:
+    document = canvas.Canvas(str(path), pagesize=A4)
+    document.drawString(72, 740, "Company")
+    document.acroForm.textfield(name="company", x=220, y=730, width=200, height=20)
+    document.save()
+
+
+def fill_form(binary: str, root: Path) -> None:
+    form = root / "form.pdf"
+    values = root / "values.json"
+    filled = root / "filled.pdf"
+    create_form(form)
+    values.write_text(json.dumps({"company": "Example Ltd"}), encoding="utf-8")
+
+    fields = json.loads(run(binary, "field-info", str(form), "--json"))
+    if [field["field_id"] for field in fields] != ["company"]:
+        raise RuntimeError(f"expected the one form field, got {fields}")
+    run(binary, "fill", str(form), str(values), "--output", str(filled))
+    text = run(binary, "read", str(filled), "--page", "0", "--json")
+    if "Example" not in text:
+        raise RuntimeError(f"filled value missing from the page: {text}")
+
+
 def main() -> None:
     started = time.monotonic()
     binary = shutil.which("pdf-tool")
@@ -63,14 +86,16 @@ def main() -> None:
         if "Approved" not in words:
             raise RuntimeError(f"overlay text missing from final PDF: {sorted(words)}")
 
+        fill_form(binary, root)
+
     print(
         json.dumps(
             {
                 "schema_version": "1",
                 "tool": "pdf-tool",
-                "eval": "locate-edit-verify",
+                "evals": ["locate-edit-verify", "fill-form"],
                 "passed": True,
-                "commands": 5,
+                "commands": 8,
                 "duration_ms": round((time.monotonic() - started) * 1000),
             },
             indent=2,
