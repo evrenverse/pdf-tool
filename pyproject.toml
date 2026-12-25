@@ -22,9 +22,10 @@ classifiers = [
 dependencies = [
     "typer>=0.27.0",
     "pdfplumber>=0.11.10",
-    "pypdf>=6.16.1",
+    "pypdf>=7.2.0",
     "reportlab>=5.0.0",
-    "pypdfform>=5.5.2",
+    # Major versions change the fill() call: 6 removed "flatten".
+    "pypdfform>=7.3.0,<8",
     "pyhanko[image-support]>=0.35.2",
     "pillow>=12.3.0",
     "pdf2image>=1.17.0",
