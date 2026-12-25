@@ -10,7 +10,7 @@ import typer
 from pypdf import PdfReader, PdfWriter
 from reportlab.pdfgen import canvas
 
-from pdf_tool.commands.common import atomic_output, ensure_input_size
+from pdf_tool.commands.common import atomic_output, ensure_input_size, ensure_page_content
 
 
 def _apply_visual_signature(
@@ -186,6 +186,7 @@ def sign(
         typer.echo(f"Error: file not found: {file}", err=True)
         raise typer.Exit(code=1)
     ensure_input_size(file)
+    ensure_page_content(file)
 
     if not signature.exists():
         typer.echo(f"Error: signature image not found: {signature}", err=True)

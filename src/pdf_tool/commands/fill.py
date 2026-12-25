@@ -1,8 +1,10 @@
 """pdf-tool fill command — fill AcroForm fields by name."""
 
 import json
+import re
 import sys
 from pathlib import Path
+from typing import NoReturn
 
 import typer
 from pypdf import PdfReader
@@ -17,6 +19,7 @@ from pdf_tool.commands.common import (
 )
 from pdf_tool.commands.field_info import extract_field_info
 from pdf_tool.commands.validation import check_bounding_boxes
+from pdf_tool.xfa import NotAllowed, XfaError, XfaForm, load_form, write_form
 
 
 def open_form(file_path: str) -> PdfWrapper:
@@ -125,6 +128,126 @@ def _extract_field_boxes(file_path: str) -> list[dict]:
     return fields
 
 
+def _report_validation(
+    field_values: dict,
+    missing: list[str],
+    invalid: list[dict],
+    warnings: list[str],
+    output_json: bool,
+) -> NoReturn:
+    """Print the verdict of ``--validate-only``; exit 0 only when every field is valid."""
+    invalid_names = {entry["field"] for entry in invalid}
+    valid = [n for n in field_values if n not in missing and n not in invalid_names]
+    if output_json:
+        envelope = {
+            "valid": valid,
+            "missing": missing,
+            "invalid_value": invalid,
+            "warnings": warnings,
+        }
+        typer.echo(json.dumps(envelope, indent=2, ensure_ascii=False))
+    else:
+        by_name = {entry["field"]: entry for entry in invalid}
+        for name in field_values:
+            if name in missing:
+                typer.echo(f"Missing: {name}")
+            elif name in by_name:
+                typer.echo(f"Invalid value: {_refused(by_name[name])}")
+            else:
+                typer.echo(f"Valid: {name}")
+        typer.echo(
+            f"Validated {len(field_values)} fields: {len(valid)} valid, "
+            f"{len(missing)} missing, {len(invalid)} invalid — nothing written"
+        )
+    raise typer.Exit(code=1 if missing or invalid else 0)
+
+
+def _refused(entry: dict) -> str:
+    allowed = ", ".join(json.dumps(a, ensure_ascii=False) for a in entry["allowed"])
+    value = json.dumps(entry["value"], ensure_ascii=False)
+    return f"{entry['field']} = {value} (allowed: {allowed})"
+
+
+def _fill_dynamic_form(
+    file: Path,
+    form: XfaForm,
+    field_values: dict,
+    output: Path | None,
+    validate_only: bool,
+    output_json: bool,
+) -> None:
+    """Fill a dynamic XFA form: its data change, everything else in the file stays."""
+    missing: list[str] = []
+    invalid: list[dict] = []
+    warnings: list[str] = []
+    # Rows in their order, or the second new row would name one that is not there yet.
+    for name in sorted(field_values, key=_natural):
+        try:
+            form.set(name, field_values[name])
+        except KeyError:
+            missing.append(name)
+            continue
+        except NotAllowed as refused:
+            invalid.append({"field": name, "value": field_values[name], "allowed": refused.allowed})
+            continue
+        found = form.fields[name]
+        if found.calculated:
+            warnings.append(f'"{name}" is calculated by the form, which may overwrite the value')
+        elif found.read_only or found.hidden:
+            warnings.append(f'"{name}" is {"read-only" if found.read_only else "hidden"}')
+    if not output_json:
+        for warning in warnings:
+            typer.echo(f"Warning: {warning}", err=True)
+    if validate_only:
+        _report_validation(field_values, missing, invalid, warnings, output_json)
+    if missing or invalid:
+        if output_json:
+            _emit_filled([], missing, invalid, warnings)
+        elif missing:
+            typer.echo(f'Error: unknown field: "{missing[0]}" (see field-info)', err=True)
+        else:
+            typer.echo(f"Error: invalid value: {_refused(invalid[0])}", err=True)
+        raise typer.Exit(code=1)
+
+    target = output or file
+    try:
+        with atomic_output(target) as tmp:
+            write_form(file, form, tmp)
+            written = load_form(tmp)
+            if written is None or written.values() != form.values():
+                raise XfaError("the written form does not hold the values")
+    except (XfaError, OSError) as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(code=1)
+    if output_json:
+        _emit_filled(list(field_values), [], [], warnings)
+    else:
+        _print_filled(field_values, target)
+
+
+def _natural(name: str) -> list[str | int]:
+    """``row[10]`` after ``row[9]``."""
+    return [int(p) if i % 2 else p for i, p in enumerate(re.split(r"(\d+)", name))]
+
+
+def _emit_filled(
+    filled: list[str], missing: list[str], invalid: list[dict], warnings: list[str]
+) -> None:
+    envelope = {
+        "filled": filled,
+        "missing": missing,
+        "invalid_value": invalid,
+        "warnings": warnings,
+    }
+    typer.echo(json.dumps(envelope, indent=2, ensure_ascii=False))
+
+
+def _print_filled(field_values: dict, target: Path) -> None:
+    typer.echo(f"Filled: {len(field_values)} fields in {target.name}")
+    for name, value in field_values.items():
+        typer.echo(f"  - {name} = {json.dumps(value, ensure_ascii=False)}")
+
+
 def fill(
     file: Path = typer.Argument(..., help="Path to the PDF file."),
     changes: str = typer.Argument(
@@ -162,6 +285,9 @@ def fill(
     PDF needs, so "Off" really unchecks and an export value really selects —
     in both normal fill and validate mode. Field names come from the PDF's
     widget list; type metadata from the annotation tree (field-info).
+
+    A dynamic XFA form ("Please wait..." on its only page) is filled in its own
+    data; a value for the next row of a repeated group adds that row.
     """
     if not file.exists():
         typer.echo(f"Error: file not found: {file}", err=True)
@@ -188,6 +314,13 @@ def fill(
     if not isinstance(field_values, dict):
         typer.echo("Error: JSON must be an object with field names as keys", err=True)
         raise typer.Exit(code=1)
+
+    if (form := load_form(file)) is not None:
+        if flatten:
+            typer.echo("Error: --flatten does not work on a dynamic XFA form", err=True)
+            raise typer.Exit(code=1)
+        _fill_dynamic_form(file, form, field_values, output, validate_only, output_json)
+        return
 
     # Open PDF and check for form fields
     try:
@@ -231,45 +364,12 @@ def fill(
 
     if validate_only:
         invalid = _check_field_values(str(file), field_values, missing)
-        invalid_names = {entry["field"] for entry in invalid}
-        valid = [n for n in field_values if n not in missing and n not in invalid_names]
-        success = not missing and not invalid
-        if output_json:
-            envelope = {
-                "valid": valid,
-                "missing": missing,
-                "invalid_value": invalid,
-                "warnings": warnings,
-            }
-            typer.echo(json.dumps(envelope, indent=2, ensure_ascii=False))
-        else:
-            by_name = {entry["field"]: entry for entry in invalid}
-            for name in field_values:
-                if name in missing:
-                    typer.echo(f"Missing: {name}")
-                elif name in by_name:
-                    entry = by_name[name]
-                    allowed = ", ".join(json.dumps(a, ensure_ascii=False) for a in entry["allowed"])
-                    value_repr = json.dumps(entry["value"], ensure_ascii=False)
-                    typer.echo(f"Invalid value: {name} = {value_repr} (allowed: {allowed})")
-                else:
-                    typer.echo(f"Valid: {name}")
-            typer.echo(
-                f"Validated {len(field_values)} fields: {len(valid)} valid, "
-                f"{len(missing)} missing, {len(invalid)} invalid — nothing written"
-            )
-        raise typer.Exit(code=0 if success else 1)
+        _report_validation(field_values, missing, invalid, warnings, output_json)
 
     # Validate field names (normal fill: any unknown field aborts, nothing written)
     if missing:
         if output_json:
-            envelope = {
-                "filled": [],
-                "missing": missing,
-                "invalid_value": [],
-                "warnings": warnings,
-            }
-            typer.echo(json.dumps(envelope, indent=2, ensure_ascii=False))
+            _emit_filled([], missing, [], warnings)
         else:
             typer.echo(f'Error: unknown field: "{missing[0]}"', err=True)
             typer.echo(f"Available fields: {', '.join(sorted(available))}", err=True)
@@ -285,14 +385,6 @@ def fill(
 
     # Output summary
     if output_json:
-        envelope = {
-            "filled": list(field_values),
-            "missing": [],
-            "invalid_value": [],
-            "warnings": warnings,
-        }
-        typer.echo(json.dumps(envelope, indent=2, ensure_ascii=False))
+        _emit_filled(list(field_values), [], [], warnings)
     else:
-        typer.echo(f"Filled: {len(field_values)} fields in {Path(output_path).name}")
-        for name, value in field_values.items():
-            typer.echo(f"  - {name} = {json.dumps(value, ensure_ascii=False)}")
+        _print_filled(field_values, Path(output_path))

@@ -5,6 +5,11 @@ Versioning and keeps an [Unreleased] section.
 
 ## [Unreleased]
 
+- `info`, `field-info`, `read`, and `fill` work on dynamic XFA forms, the ones
+  that print "Please wait..." outside Adobe Reader. `read` prints the whole form
+  with its fields, `fill` changes its data, adds rows of repeated groups, and
+  appends to the file, so encryption and usage rights stay. The commands that
+  need pages say so instead of working on the placeholder.
 - `fill` and `batch` draw the filled values into the file instead of leaving
   that to the viewer, and drop the XFA copy of a form made with Adobe
   LiveCycle: Adobe Reader showed its old, empty data.

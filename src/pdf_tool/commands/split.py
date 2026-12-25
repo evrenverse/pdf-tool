@@ -5,7 +5,12 @@ from pathlib import Path
 import typer
 from pypdf import PdfReader, PdfWriter
 
-from pdf_tool.commands.common import atomic_output, ensure_input_size, ensure_not_encrypted
+from pdf_tool.commands.common import (
+    atomic_output,
+    ensure_input_size,
+    ensure_not_encrypted,
+    ensure_page_content,
+)
 from pdf_tool.commands.read import _parse_pages_spec
 
 
@@ -32,6 +37,7 @@ def split(
         raise typer.Exit(1)
 
     ensure_input_size(file)
+    ensure_page_content(file)
     ensure_not_encrypted(file)
     reader = PdfReader(str(file))
     total_pages = len(reader.pages)

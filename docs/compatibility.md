@@ -16,3 +16,8 @@ Pages are always zero-based. Overlay coordinates default to a top-left origin;
 PDF-space coordinates and rendered-image scaling are explicit. Encrypted PDFs,
 OCR, full complex-script font coverage, and preservation of every proprietary
 extension are not promised.
+
+Dynamic XFA forms are read and filled in their data, also when they are
+encrypted with an empty user password and permit filling. Their pages are not
+rendered and their scripts do not run. A form with AcroForm fields beside its
+XFA is filled in those fields, and the XFA copy is dropped.

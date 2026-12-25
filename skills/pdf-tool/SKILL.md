@@ -1,6 +1,6 @@
 ---
 name: pdf-tool
-description: Inspect, search, read, render, create, fill, overlay, merge, split, batch-edit, and sign PDF files with the pdf-tool CLI. Use when an agent must work with PDF text, pages, tables, AcroForm fields, coordinates, or signatures while keeping reads bounded, emitting JSON, validating operations, and verifying the result.
+description: Inspect, search, read, render, create, fill, overlay, merge, split, batch-edit, and sign PDF files with the pdf-tool CLI. Use when an agent must work with PDF text, pages, tables, AcroForm fields, dynamic XFA forms ("Please wait..."), coordinates, or signatures while keeping reads bounded, emitting JSON, validating operations, and verifying the result.
 ---
 
 # PDF Tool
@@ -23,6 +23,8 @@ Use `pdf-tool` instead of writing a one-off PDF manipulation script.
 2. For forms, run `pdf-tool field-info <file> --json`.
 3. Use `find`, `read --pages`, or `read --fields`; avoid dumping the complete
    document when a scoped read is enough.
+4. When `info` reports `form_type: "xfa"`, the pages are a placeholder. Read the
+   whole form with `read <file>` and fill it with `fill`; nothing else works on it.
 
 ## Edit and verify
 

@@ -98,6 +98,11 @@ echo '{"Company":"Example LLC","TermsAccepted":true}' \
   | pdf-tool fill form.pdf - --validate-only --json
 echo '{"Company":"Example LLC"}' | pdf-tool fill form.pdf -
 
+# The same for a dynamic XFA form ("Please wait..." in most viewers)
+pdf-tool read xfa.pdf
+echo '{"Bidder/Name":"Example LLC","Item[1]/Text":"A second row"}' \
+  | pdf-tool fill xfa.pdf - --output filled.pdf
+
 # Overlay text, split, merge, or create a new document
 echo '[{"page":0,"x":200,"y":150,"text":"Approved"}]' \
   | pdf-tool write form.pdf -
@@ -114,7 +119,7 @@ Commands:
 | `field-info` | Show field types, rectangles, and allowed values |
 | `find` | Locate text and form fields |
 | `read` | Extract text, tables, selected fields, or page images |
-| `fill` | Validate and fill AcroForm fields |
+| `fill` | Validate and fill AcroForm fields and dynamic XFA forms |
 | `write` | Add text overlays |
 | `sign` | Add a visual and optional cryptographic signature |
 | `batch` | Apply fill, overlay, and signature operations transactionally |
@@ -127,6 +132,19 @@ Commands:
 | `version` | Print tool and contract versions |
 
 Run `pdf-tool <command> --help` for the complete syntax.
+
+## Dynamic XFA forms
+
+Some authorities publish forms made with Adobe LiveCycle that show "Please
+wait..." in every viewer but Adobe Reader: the form is XML inside the PDF, and
+the page is a placeholder. `info`, `field-info`, `read`, and `fill` work on that
+XML. Field ids are paths (`Bidder/Name`); a value for the next row of a repeated
+group (`Item[1]/Text`) adds the row. `fill` appends the new data to the file, so
+its encryption and the usage rights for Adobe Reader stay as they are.
+
+The form's scripts do not run: totals the form calculates and fields it shows on
+demand change when a person opens it in Adobe Reader. `read --image`,
+`fill --flatten`, and the commands that work on pages refuse such a file.
 
 ## Signing without leaking a passphrase
 

@@ -17,6 +17,9 @@ performs read-only runtime checks and can require Poppler with
 
 ## Stable conventions
 
+- A dynamic XFA form has no pages to address: its fields report `page: null` and
+  an empty `rect`, `info` and `read` add `form_type: "xfa"`, and `read` returns
+  one entry with the printed `lines`. Commands that need pages exit `1`.
 - Contract and schema versions are independent from the package version.
 - JSON is written to stdout; diagnostics and warnings go to stderr.
 - Pages are zero-based across every command.

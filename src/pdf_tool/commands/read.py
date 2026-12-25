@@ -16,6 +16,7 @@ from pdf_tool.commands.common import (
     walk_field_chain,
 )
 from pdf_tool.commands.common import resolve_inherited as _resolve_inherited
+from pdf_tool.xfa import XfaForm, load_form
 
 # ---------------------------------------------------------------------------
 # AcroForm value extraction (lightweight, uses pypdf)
@@ -157,16 +158,19 @@ def _parse_pages_spec(spec: str, total_pages: int) -> list[int]:
 
 
 def _read_named_fields(
-    file: Path, requested: list[str], values_only: bool, output_json: bool
+    file: Path, form: XfaForm | None, requested: list[str], values_only: bool, output_json: bool
 ) -> None:
     """Fast path for --fields: read only named form fields, no text extraction."""
-    try:
-        all_fields = _extract_form_field_values(str(file), include_empty=True)
-    except Exception as exc:
-        typer.echo(f"Error: failed to read form fields: {exc}", err=True)
-        raise typer.Exit(code=1)
+    if form is not None:
+        by_id = {name: value for name in requested if (value := form.value(name)) is not None}
+    else:
+        try:
+            all_fields = _extract_form_field_values(str(file), include_empty=True)
+        except Exception as exc:
+            typer.echo(f"Error: failed to read form fields: {exc}", err=True)
+            raise typer.Exit(code=1)
+        by_id = {f["field_id"]: f for f in all_fields}
 
-    by_id = {f["field_id"]: f for f in all_fields}
     found = [by_id[name] for name in requested if name in by_id]
     missing = [name for name in requested if name not in by_id]
 
@@ -184,6 +188,15 @@ def _read_named_fields(
                 typer.echo(f"{name}: (missing)")
 
     raise typer.Exit(code=0 if found else 1)
+
+
+def _read_dynamic_form(form: XfaForm, output_json: bool) -> None:
+    """The whole form as text: what it prints and every field with its value, in reading order."""
+    if output_json:
+        page = {"page": None, "form_type": "xfa", "lines": form.lines, "form_fields": form.values()}
+        typer.echo(json.dumps([page], indent=2, ensure_ascii=False))
+    else:
+        typer.echo("\n".join(form.lines))
 
 
 def _render_all_pages(
@@ -368,13 +381,16 @@ def read(
     Scattered reads happen in ONE invocation — never loop per item:
     use --pages 0,2,5 for a sparse page set and --fields Company,Date
     (optionally with --values-only) for a handful of named form fields.
+    A dynamic XFA form ("Please wait...") has no pages: read prints all of it.
     """
     if not file.exists():
         typer.echo(f"Error: file not found: {file}", err=True)
         raise typer.Exit(code=1)
 
     ensure_input_size(file)
-    ensure_not_encrypted(file)
+    form = load_form(file)
+    if form is None:
+        ensure_not_encrypted(file)
 
     if page is not None and pages is not None:
         typer.echo("Error: --page and --pages are mutually exclusive", err=True)
@@ -384,7 +400,7 @@ def read(
         typer.echo("Error: --values-only requires --fields", err=True)
         raise typer.Exit(code=1)
 
-    if fields is not None:
+    if fields is not None or form is not None:
         conflicts = [
             flag
             for flag, given in [
@@ -398,6 +414,13 @@ def read(
             ]
             if given
         ]
+        if conflicts and form is not None:
+            typer.echo(
+                "Error: dynamic XFA form — it has no pages; read it without "
+                f"{', '.join(conflicts)}",
+                err=True,
+            )
+            raise typer.Exit(code=1)
         if conflicts:
             typer.echo(
                 "Error: --fields reads named form fields only; "
@@ -405,11 +428,15 @@ def read(
                 err=True,
             )
             raise typer.Exit(code=1)
+        if fields is None:
+            assert form is not None
+            _read_dynamic_form(form, output_json)
+            return
         requested = [name.strip() for name in fields.split(",") if name.strip()]
         if not requested:
             typer.echo("Error: --fields requires at least one field name", err=True)
             raise typer.Exit(code=1)
-        _read_named_fields(file, requested, values_only, output_json)
+        _read_named_fields(file, form, requested, values_only, output_json)
         return
 
     overlay_spec: dict | None = None
