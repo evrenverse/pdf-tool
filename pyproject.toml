@@ -33,6 +33,7 @@ dependencies = [
     # pypdfform all pull it in, and 49.0.0 carries PYSEC-2026-3552.
     "cryptography>=50.0.0",
     "lxml>=6.1.1",
+    "markdown-it-py>=4.4.0",
 ]
 
 [project.urls]

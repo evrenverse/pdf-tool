@@ -1,211 +1,234 @@
 """pdf-tool create command — generate a new PDF from Markdown content.
 
-Renders Markdown (headings, paragraphs, **bold**/*italic*, bullet & numbered
-lists, horizontal rules and simple pipe tables) into a clean, multi-page PDF via
-reportlab Platypus. An installed DejaVu Sans family is preferred; ReportLab's
-bundled Bitstream Vera family provides a portable embedded fallback.
-
-The supported character set depends on the selected font. No bundled font
-provides every Unicode script.
+Renders CommonMark with pipe tables (headings, paragraphs, emphasis, links, nested
+lists, quotes, code, rules) into a clean PDF with numbered pages via reportlab
+Platypus, in an embedded font that has the letters of the text.
 """
 
 import html
-import os
 import re
 import sys
-from importlib.resources import files
 from pathlib import Path
-from typing import Annotated
+from typing import TYPE_CHECKING, Annotated
 
 import typer
 
-# Prefer a user-supplied family, then common Linux DejaVu paths.
-_DEJAVU_NAMES = {
-    "DejaVuSans": "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-    "DejaVuSans-Bold": "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
-    "DejaVuSans-Oblique": "/usr/share/fonts/truetype/dejavu/DejaVuSans-Oblique.ttf",
-    "DejaVuSans-BoldOblique": "/usr/share/fonts/truetype/dejavu/DejaVuSans-BoldOblique.ttf",
-}
+from pdf_tool.fonts import embedded_font
+
+if TYPE_CHECKING:
+    from markdown_it.tree import SyntaxTreeNode
+    from reportlab.pdfgen.canvas import Canvas
+    from reportlab.platypus import Table
 
 
-def _register_font() -> str:
-    """Register an embeddable font family and return its base name.
+def _build_styles(base_font: str) -> dict:
+    from reportlab.lib.styles import ParagraphStyle
 
-    Prefer DejaVu Sans and fall back to ReportLab's bundled Bitstream Vera.
-    ``PDF_TOOL_FONT_DIR`` may point to a directory containing the four DejaVu
-    files named below.
-    """
-    from reportlab.lib.fonts import addMapping
-    from reportlab.pdfbase import pdfmetrics
-    from reportlab.pdfbase.ttfonts import TTFont
+    bold = f"{base_font}-Bold"
 
-    font_dir = os.environ.get("PDF_TOOL_FONT_DIR")
-    dejavu = {
-        name: str(Path(font_dir) / Path(path).name) if font_dir else path
-        for name, path in _DEJAVU_NAMES.items()
-    }
-    if all(Path(p).is_file() for p in dejavu.values()):
-        try:
-            for name, path in dejavu.items():
-                pdfmetrics.registerFont(TTFont(name, path))
-            # (family, bold, italic) -> font name, so <b>/<i> markup resolves.
-            addMapping("DejaVuSans", 0, 0, "DejaVuSans")
-            addMapping("DejaVuSans", 1, 0, "DejaVuSans-Bold")
-            addMapping("DejaVuSans", 0, 1, "DejaVuSans-Oblique")
-            addMapping("DejaVuSans", 1, 1, "DejaVuSans-BoldOblique")
-            return "DejaVuSans"
-        except Exception:  # pragma: no cover - defensive, falls back to Vera
-            pass
+    def style(name: str, font: str, size: float, leading: float, before: float, after: float):
+        return ParagraphStyle(
+            name,
+            fontName=font,
+            fontSize=size,
+            leading=leading,
+            spaceBefore=before,
+            spaceAfter=after,
+            allowWidows=0,
+            allowOrphans=0,
+            bulletFontName=font,
+            bulletFontSize=size,
+        )
 
-    vera_dir = files("reportlab").joinpath("fonts")
-    vera = {
-        "Vera": vera_dir.joinpath("Vera.ttf"),
-        "VeraBd": vera_dir.joinpath("VeraBd.ttf"),
-        "VeraIt": vera_dir.joinpath("VeraIt.ttf"),
-        "VeraBI": vera_dir.joinpath("VeraBI.ttf"),
-    }
-    for name, vera_path in vera.items():
-        pdfmetrics.registerFont(TTFont(name, str(vera_path)))
-    addMapping("Vera", 0, 0, "Vera")
-    addMapping("Vera", 1, 0, "VeraBd")
-    addMapping("Vera", 0, 1, "VeraIt")
-    addMapping("Vera", 1, 1, "VeraBI")
-    return "Vera"
-
-
-def _inline(text: str) -> str:
-    """Escape XML special chars, then map **bold**/*italic*/`code` to reportlab markup."""
-    out = html.escape(text, quote=False)
-    out = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", out)
-    out = re.sub(r"(?<!\*)\*(?!\s)(.+?)(?<!\s)\*", r"<i>\1</i>", out)
-    out = re.sub(r"`(.+?)`", r"<font face='Courier'>\1</font>", out)
-    return out
-
-
-def _build_styles(base_font: str):
-    from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
-
-    bold = "DejaVuSans-Bold" if base_font == "DejaVuSans" else "VeraBd"
-    ss = getSampleStyleSheet()
     return {
-        "body": ParagraphStyle(
-            "Body", parent=ss["BodyText"], fontName=base_font, fontSize=10.5, leading=15
-        ),
-        "li": ParagraphStyle(
-            "Li",
-            parent=ss["BodyText"],
-            fontName=base_font,
-            fontSize=10.5,
-            leading=15,
-            leftIndent=16,
-            bulletIndent=4,
-        ),
-        "h1": ParagraphStyle("H1", fontName=bold, fontSize=18, leading=22, spaceAfter=10),
-        "h2": ParagraphStyle(
-            "H2", fontName=bold, fontSize=14, leading=18, spaceBefore=8, spaceAfter=6
-        ),
-        "h3": ParagraphStyle(
-            "H3", fontName=bold, fontSize=12, leading=15, spaceBefore=6, spaceAfter=4
-        ),
-        "bold_font": bold,
+        "body": style("Body", base_font, 10.5, 15, 6, 8),
+        "item": style("Item", base_font, 10.5, 15, 3, 3),
+        "code": style("Code", "Courier", 9.5, 13, 6, 8),
+        "cell": style("Cell", base_font, 10.5, 15, 0, 0),
+        "head": style("Head", bold, 10.5, 15, 0, 0),
+        "h1": style("H1", bold, 18, 22, 10, 10),
+        "h2": style("H2", bold, 14, 18, 10, 6),
+        "h3": style("H3", bold, 12, 15, 8, 4),
     }
 
 
-def _table_rows(lines: list[str]) -> list[list[str]]:
-    """Parse pipe-table lines into a list of cell-rows, dropping the `---` divider."""
-    rows = []
-    for ln in lines:
-        cells = [c.strip() for c in ln.strip().strip("|").split("|")]
-        if cells and all(set(c) <= {"-", ":", " "} and c for c in cells):
-            continue  # separator row (| --- | --- |)
-        rows.append(cells)
-    return rows
+def _inline(node: "SyntaxTreeNode") -> str:
+    """The text of one block, its emphasis and line breaks as reportlab markup."""
+    inner = "".join(_inline(child) for child in node.children)
+    match node.type:
+        case "inline":
+            return inner
+        case "strong":
+            return f"<b>{inner}</b>"
+        case "em":
+            return f"<i>{inner}</i>"
+        case "link":
+            return f'<a href="{html.escape(str(node.attrs["href"]))}">{inner}</a>'
+        case "code_inline":
+            return f'<font face="Courier">{html.escape(node.content, quote=False)}</font>'
+        case "softbreak":
+            return " "
+        case "hardbreak":
+            return "<br/>"
+    return re.sub(r"&lt;br\s*/?&gt;", "<br/>", html.escape(node.content, quote=False))
 
 
-def _markdown_to_flowables(md: str, styles: dict):
-    """Convert a small Markdown subset into reportlab Platypus flowables."""
+def _table(node: "SyntaxTreeNode", styles: dict, width: float) -> "Table":
+    """A table as wide as the text, whose columns follow their content.
+
+    Each column gets the width of its longest word and a share of the rest that grows with its
+    text, so no word is broken. Where not even the words fit, the type gets smaller.
+    """
     from reportlab.lib import colors
-    from reportlab.platypus import HRFlowable, Paragraph, Spacer, Table, TableStyle
+    from reportlab.lib.styles import ParagraphStyle
+    from reportlab.pdfbase.pdfmetrics import stringWidth
+    from reportlab.platypus import Paragraph, Table
 
+    padding = 10
+    cells = [
+        [("".join(map(_inline, c.children)), str(c.attrs.get("style", ""))) for c in row.children]
+        for part in node.children
+        for row in part.children
+    ]
+
+    def measure(markup: str, header: bool) -> tuple[float, float]:
+        """The widths of the longest word and the longest line."""
+        font = styles["head" if header or "<b>" in markup else "cell"]
+        text = html.unescape(re.sub(r"<[^>]+>", "", markup.replace("<br/>", "\n")))
+        word, line = (
+            max((stringWidth(t, font.fontName, font.fontSize) for t in parts), default=0)
+            for parts in (text.split(), text.split("\n"))
+        )
+        return min(word, width), min(line, width)
+
+    sizes = [
+        [measure(markup, not row) for row, (markup, _) in enumerate(column)]
+        for column in zip(*cells, strict=True)
+    ]
+    words = [max(word for word, _ in column) + 1 for column in sizes]
+    wishes = [max(line for _, line in column) + 2 for column in sizes]
+    room = width - padding * len(words)
+    scale = min(1, room / sum(words))
+    if (spare := room - sum(wishes)) >= 0:
+        widths = [wish + spare / len(wishes) + padding for wish in wishes]
+    else:
+        share = (room - scale * sum(words)) / (sum(wishes) - sum(words))
+        widths = [
+            scale * w + share * (wish - w) + padding for w, wish in zip(words, wishes, strict=True)
+        ]
+
+    # Smaller type is not readable; the longest words break then.
+    size = max(scale, 0.6)
+
+    def cell(markup: str, align: str, base: ParagraphStyle) -> Paragraph:
+        style = ParagraphStyle(
+            base.name,
+            parent=base,
+            fontSize=size * base.fontSize,
+            leading=size * base.leading,
+            alignment={"text-align:center": 1, "text-align:right": 2}.get(align, 0),
+        )
+        return Paragraph(markup, style)
+
+    data = [[cell(*c, styles["cell" if i else "head"]) for c in row] for i, row in enumerate(cells)]
+    heights = [
+        max(p.wrap(w - padding, 0)[1] for p, w in zip(row, widths, strict=True)) for row in data
+    ]
+    return Table(
+        data,
+        colWidths=widths,
+        repeatRows=1,
+        # A row stays whole unless it is about as long as a page.
+        splitInRow=int(max(heights) > 600),
+        spaceBefore=6,
+        spaceAfter=10,
+        style=[
+            ("GRID", (0, 0), (-1, -1), 0.5, colors.grey),
+            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#f0f0f0")),
+            ("VALIGN", (0, 0), (-1, -1), "TOP"),
+            ("LEFTPADDING", (0, 0), (-1, -1), padding / 2),
+            ("RIGHTPADDING", (0, 0), (-1, -1), padding / 2),
+            ("TOPPADDING", (0, 0), (-1, -1), 3),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
+        ],
+    )
+
+
+def _flowables(
+    parent: "SyntaxTreeNode", styles: dict, width: float, indent: int = 0, bullet: str = ""
+) -> list:
+    """The blocks below ``parent``, indented; in a list item the first one gets the ``bullet``."""
+    from reportlab.lib import colors
+    from reportlab.lib.styles import ParagraphStyle
+    from reportlab.platypus import CondPageBreak, HRFlowable, Paragraph, Preformatted
+
+    # What has to fit below a heading, so that none ends a page: a smaller heading, some text.
+    needs = {"h1": 150, "h2": 115, "h3": 75}
+    base = styles["item" if bullet else "body"]
+    text = ParagraphStyle("Text", parent=base, leftIndent=indent, bulletIndent=max(indent - 18, 0))
     flow: list = []
-    lines = md.replace("\r\n", "\n").split("\n")
-    i = 0
-    while i < len(lines):
-        line = lines[i]
-        stripped = line.strip()
-        if not stripped:
-            i += 1
-            continue
-        # Horizontal rule
-        if re.fullmatch(r"(-{3,}|\*{3,}|_{3,})", stripped):
-            flow.append(Spacer(1, 4))
-            flow.append(HRFlowable(width="100%", thickness=0.6, color=colors.grey))
-            flow.append(Spacer(1, 6))
-            i += 1
-            continue
-        # Headings
-        m = re.match(r"(#{1,3})\s+(.*)", stripped)
-        if m:
-            level = len(m.group(1))
-            flow.append(Paragraph(_inline(m.group(2)), styles[f"h{level}"]))
-            i += 1
-            continue
-        # Pipe table (consecutive lines starting with '|')
-        if stripped.startswith("|"):
-            block = []
-            while i < len(lines) and lines[i].strip().startswith("|"):
-                block.append(lines[i])
-                i += 1
-            rows = _table_rows(block)
-            if rows:
-                data = [[Paragraph(_inline(c), styles["body"]) for c in r] for r in rows]
-                tbl = Table(data, hAlign="LEFT")
-                tbl.setStyle(
-                    TableStyle(
-                        [
-                            ("GRID", (0, 0), (-1, -1), 0.5, colors.grey),
-                            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#f0f0f0")),
-                            ("FONTNAME", (0, 0), (-1, 0), styles["bold_font"]),
-                            ("VALIGN", (0, 0), (-1, -1), "TOP"),
-                            ("LEFTPADDING", (0, 0), (-1, -1), 5),
-                            ("RIGHTPADDING", (0, 0), (-1, -1), 5),
-                            ("TOPPADDING", (0, 0), (-1, -1), 3),
-                            ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
-                        ]
+    for node in parent.children:
+        match node.type:
+            case "heading":
+                name = min(node.tag, "h3")
+                flow += [
+                    CondPageBreak(needs[name]),
+                    Paragraph(_inline(node.children[0]), styles[name]),
+                ]
+            case "paragraph":
+                first = bullet if bullet and not flow else None
+                flow.append(Paragraph(_inline(node.children[0]), text, bulletText=first))
+            case "bullet_list":
+                for item in node.children:
+                    flow += _flowables(
+                        item, styles, width, indent + 20, "\N{EN DASH}" if indent else "•"
                     )
-                )
-                flow.append(tbl)
-                flow.append(Spacer(1, 8))
-            continue
-        # List block (bullet or numbered)
-        if re.match(r"([-*+]\s+|\d+\.\s+)", stripped):
-            while i < len(lines) and re.match(r"\s*([-*+]\s+|\d+\.\s+)", lines[i]):
-                item = lines[i].strip()
-                num = re.match(r"(\d+)\.\s+(.*)", item)
-                if num:
-                    bullet, body = f"{num.group(1)}.", num.group(2)
-                else:
-                    bullet, body = "•", re.sub(r"^[-*+]\s+", "", item)
-                flow.append(Paragraph(_inline(body), styles["li"], bulletText=bullet))
-                i += 1
-            flow.append(Spacer(1, 4))
-            continue
-        # Paragraph (gather following non-blank, non-structural lines)
-        para = [stripped]
-        i += 1
-        while i < len(lines):
-            nxt = lines[i].strip()
-            if (
-                not nxt
-                or re.match(r"(#{1,3}\s|[-*+]\s|\d+\.\s|\|)", nxt)
-                or re.fullmatch(r"(-{3,}|\*{3,}|_{3,})", nxt)
-            ):
-                break
-            para.append(nxt)
-            i += 1
-        flow.append(Paragraph(_inline(" ".join(para)), styles["body"]))
-        flow.append(Spacer(1, 6))
+            case "ordered_list":
+                for number, item in enumerate(node.children, int(node.attrs.get("start", 1))):
+                    flow += _flowables(item, styles, width, indent + 20, f"{number}.")
+            case "blockquote":
+                flow += _flowables(node, styles, width, indent + 16)
+            case "table":
+                table = _table(node, styles, width)
+                if len(flow) > 1 and isinstance(flow[-2], CondPageBreak):
+                    # The heading stays with the header and the first row.
+                    table.wrap(width, 0)
+                    rows = 45 + min(sum(table._rowHeights[:2]), 400)
+                    flow[-2].height = max(flow[-2].height, rows)
+                flow.append(table)
+            case "fence":
+                flow.append(Preformatted(node.content.rstrip(), styles["code"]))
+            case "hr":
+                rule = HRFlowable("100%", 0.6, color=colors.grey, spaceBefore=8, spaceAfter=8)
+                flow.append(rule)
+        if not indent and node.type.endswith("_list"):
+            flow[-1].spaceAfter = 8
     return flow
+
+
+def _numbered_canvas(font: str, right: float) -> type["Canvas"]:
+    """A canvas that prints "2 / 5" below each page of a document with several."""
+    from reportlab.pdfgen.canvas import Canvas
+
+    class NumberedCanvas(Canvas):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            self._finished: list[dict] = []
+
+        def showPage(self):
+            self._finished.append(dict(self.__dict__))
+            self._startPage()
+
+        def save(self):
+            for number, page in enumerate(finished := self._finished, 1):
+                self.__dict__.update(page)
+                if len(finished) > 1:
+                    self.setFont(font, 8.5)
+                    self.drawRightString(right, 34, f"{number} / {len(finished)}")
+                super().showPage()
+            super().save()
+
+    return NumberedCanvas
 
 
 def create(
@@ -230,18 +253,20 @@ def create(
         typer.echo("Error: source content is empty", err=True)
         raise typer.Exit(code=1)
 
+    from markdown_it import MarkdownIt
+    from markdown_it.tree import SyntaxTreeNode
     from reportlab.lib.pagesizes import A4, LETTER
     from reportlab.lib.units import cm
     from reportlab.platypus import SimpleDocTemplate
 
-    pagesize = LETTER if page_size.lower() == "letter" else A4
-    base_font = _register_font()
-    styles = _build_styles(base_font)
-    flowables = _markdown_to_flowables(md, styles)
-
     from pdf_tool.commands.common import atomic_output
 
-    n_blocks = len(flowables)  # doc.build() drains the story list, so count first.
+    pagesize = LETTER if page_size.lower() == "letter" else A4
+    base_font, missing = embedded_font(md)
+    if missing:
+        typer.echo(f"Warning: no installed font has {''.join(sorted(missing)[:20])}", err=True)
+    # No heading by underlining and no code by indenting: both happen by accident.
+    parser = MarkdownIt("commonmark", {"html": False}).enable("table").disable(["lheading", "code"])
     with atomic_output(output) as temporary:
         doc = SimpleDocTemplate(
             str(temporary),
@@ -252,7 +277,12 @@ def create(
             topMargin=2 * cm,
             bottomMargin=2 * cm,
         )
-        doc.build(flowables)
+        tree = SyntaxTreeNode(parser.parse(md))
+        # The frame keeps 6 pt free on each side.
+        flowables = _flowables(tree, _build_styles(base_font), doc.width - 12)
+        n_blocks = len(flowables)  # doc.build() drains the story list, so count first.
+        canvas = _numbered_canvas(base_font, pagesize[0] - doc.rightMargin - 6)
+        doc.build(flowables, canvasmaker=canvas)
 
         from pypdf import PdfReader
 

@@ -222,15 +222,31 @@ def test_write_no_rotation_warning_on_straight_page(simple_pdf, tmp_path):
 
 
 def test_write_warns_on_non_winansi_glyphs(simple_pdf, tmp_path):
-    """CJK and other non-WinAnsi glyphs are lost by standard fonts — warn."""
+    """A letter no installed font has is lost — warn."""
     output = tmp_path / "out.pdf"
     overlays = json.dumps([{"page": 0, "x": 100, "y": 100, "text": "Vertrag 中文 OK"}])
     result = runner.invoke(
         app, ["write", str(simple_pdf), "-", "--output", str(output)], input=overlays
     )
     assert result.exit_code == 0
-    assert "winansi" in result.stderr.lower() or "not representable" in result.stderr.lower()
+    assert "no installed font has" in result.stderr
     assert "中" in result.stderr
+
+
+@pytest.mark.parametrize("font", ["Helvetica", "Helvetica-Bold", "Times-BoldItalic"])
+def test_write_prints_names_with_letters_the_standard_fonts_lack(simple_pdf, tmp_path, font):
+    output = tmp_path / "out.pdf"
+    text = "Doğan Şahin Łuk"
+    overlays = json.dumps([{"page": 0, "x": 100, "y": 100, "text": text, "font": font}])
+    result = runner.invoke(
+        app, ["write", str(simple_pdf), "-", "--output", str(output)], input=overlays
+    )
+    assert result.exit_code == 0
+    assert result.stderr == ""
+    with pdfplumber.open(output) as pdf:
+        words = pdf.pages[0].extract_words(extra_attrs=["fontname"], keep_blank_chars=True)
+    [name] = [w for w in words if text in w["text"]]
+    assert ("B" in name["fontname"].split("+")[-1]) == ("Bold" in font)
 
 
 def test_write_no_glyph_warning_for_latin1(simple_pdf, tmp_path):
@@ -240,4 +256,4 @@ def test_write_no_glyph_warning_for_latin1(simple_pdf, tmp_path):
         app, ["write", str(simple_pdf), "-", "--output", str(output)], input=overlays
     )
     assert result.exit_code == 0
-    assert "not representable" not in result.stderr.lower()
+    assert "no installed font has" not in result.stderr

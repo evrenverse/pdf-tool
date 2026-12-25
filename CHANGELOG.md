@@ -34,6 +34,17 @@ Versioning and keeps an [Unreleased] section.
 - `field-info` shows the label of a radio option and marks read-only fields;
   `fill` warns about them. `read` prints a list field as it is shown, not the
   value it exports, and the field's own value where an old copy differs.
+- `create` lays documents out for readers. Table columns follow their content
+  instead of sharing the width equally, so long words no longer break; the header
+  row is bold and repeats on every page; a cell may be longer than a page. Pages
+  of a longer document are numbered, no heading ends a page, a table row stays
+  whole, and no blank page ends the document. The source is read by a CommonMark parser: nested lists,
+  lines that continue an item, `####` headings, quotes, links, line breaks, and
+  `\|` in a table cell came out as plain text or in the wrong place.
+- `write` prints names with letters outside WinAnsi ("ğ", "ł") in an embedded
+  font. It printed a box for each. `create` takes Liberation Sans, the usual look
+  of a business letter, and another font when that one lacks a letter; an install
+  without the slanted DejaVu faces fell back to a font with few letters.
 - `fill` works with PyPDFForm 7. An install without the lock file took the
   current release, whose `fill()` no longer knows `flatten`, and every fill
   ended in an error. The next major version is excluded until it is tested.

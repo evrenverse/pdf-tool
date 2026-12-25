@@ -1583,6 +1583,7 @@ source = { editable = "." }
 dependencies = [
     { name = "cryptography" },
     { name = "lxml" },
+    { name = "markdown-it-py" },
     { name = "pdf2image" },
     { name = "pdfplumber" },
     { name = "pillow" },
@@ -1608,6 +1609,7 @@ dev = [
 requires-dist = [
     { name = "cryptography", specifier = ">=50.0.0" },
     { name = "lxml", specifier = ">=6.1.1" },
+    { name = "markdown-it-py", specifier = ">=4.4.0" },
     { name = "pdf2image", specifier = ">=1.17.0" },
     { name = "pdfplumber", specifier = ">=0.11.10" },
     { name = "pillow", specifier = ">=12.3.0" },

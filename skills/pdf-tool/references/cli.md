@@ -76,4 +76,10 @@ pdf-tool sign document.pdf --signature signature.png --certificate signer.p12 \
   --passphrase-file private.txt --page 0 --position 350,650,150,50
 ```
 
+`create` reads CommonMark with pipe tables: three heading sizes, emphasis, links,
+nested lists, quotes, fenced code, and rules. Lines of one paragraph run
+together; two spaces or a backslash at the end of a line break it, `<br>` does in
+a table cell. Table columns follow their content, `---:` aligns a column to the
+right, and the header row repeats on every page.
+
 Do not pass secrets in command arguments or batch JSON.
