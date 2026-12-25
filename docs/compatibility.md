@@ -13,9 +13,9 @@ optional integration installed. The primary job installs Poppler and runs format
 branch-coverage enforcement, the agent eval, package build, and metadata check.
 
 Pages are always zero-based. Overlay coordinates default to a top-left origin;
-PDF-space coordinates and rendered-image scaling are explicit. Encrypted PDFs,
-OCR, full complex-script font coverage, and preservation of every proprietary
-extension are not promised.
+PDF-space coordinates and rendered-image scaling are explicit. PDFs that open
+only with a password, OCR, full complex-script font coverage, and preservation
+of every proprietary extension are not promised.
 
 Dynamic XFA forms are read and filled in their data, also when they are
 encrypted with an empty user password and permit filling. Their pages are not

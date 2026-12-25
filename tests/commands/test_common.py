@@ -8,7 +8,7 @@ import typer
 from pdf_tool.commands import common
 from pdf_tool.commands.common import (
     atomic_output,
-    ensure_not_encrypted,
+    ensure_no_password,
     resolve_inherited,
     walk_field_chain,
 )
@@ -57,19 +57,19 @@ class TestAtomicOutput:
         assert target.stat().st_mode & 0o777 == 0o640
 
 
-class TestEnsureNotEncrypted:
+class TestEnsureNoPassword:
     def test_encrypted_pdf_exits(self, encrypted_pdf):
         with pytest.raises(typer.Exit) as excinfo:
-            ensure_not_encrypted(encrypted_pdf)
+            ensure_no_password(encrypted_pdf)
         assert excinfo.value.exit_code == 1
 
     def test_plain_pdf_passes(self, simple_pdf):
-        ensure_not_encrypted(simple_pdf)  # no raise
+        ensure_no_password(simple_pdf)  # no raise
 
     def test_non_pdf_is_left_to_command(self, tmp_path):
         bogus = tmp_path / "not_a_pdf.pdf"
         bogus.write_bytes(b"hello")
-        ensure_not_encrypted(bogus)  # no raise — command's own handling reports
+        ensure_no_password(bogus)  # no raise — command's own handling reports
 
 
 class TestResourceLimits:

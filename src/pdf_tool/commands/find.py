@@ -8,7 +8,7 @@ from pathlib import Path
 import pdfplumber
 import typer
 
-from pdf_tool.commands.common import ensure_input_size, ensure_not_encrypted, ensure_page_content
+from pdf_tool.commands.common import ensure_input_size, ensure_page_content
 from pdf_tool.commands.read import _extract_form_field_values, _parse_pages_spec
 
 
@@ -51,7 +51,6 @@ def find(
 
     ensure_input_size(file)
     ensure_page_content(file)
-    ensure_not_encrypted(file)
 
     if max_results < 1:
         typer.echo("Error: --max must be >= 1", err=True)

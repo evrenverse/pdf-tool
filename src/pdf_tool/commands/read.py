@@ -11,36 +11,17 @@ import typer
 
 from pdf_tool.commands.common import (
     ensure_input_size,
-    ensure_not_encrypted,
+    ensure_no_password,
     read_utf8,
     walk_field_chain,
 )
 from pdf_tool.commands.common import resolve_inherited as _resolve_inherited
+from pdf_tool.commands.field_info import _classify_field, _extract_checkbox_values
 from pdf_tool.xfa import XfaForm, load_form
 
 # ---------------------------------------------------------------------------
 # AcroForm value extraction (lightweight, uses pypdf)
 # ---------------------------------------------------------------------------
-
-
-def _field_type(annot: object) -> str:
-    """Map a widget's (inherited) /FT to a human-readable field type."""
-    ft = _resolve_inherited(annot, "/FT")
-    ft_str = str(ft) if ft is not None else ""
-    if ft_str == "/Tx":
-        return "text"
-    if ft_str == "/Ch":
-        return "choice"
-    if ft_str == "/Sig":
-        return "signature"
-    if ft_str == "/Btn":
-        flags = int(_resolve_inherited(annot, "/Ff") or 0)
-        if flags & (1 << 15):
-            return "radio"
-        if flags & (1 << 16):
-            return "pushbutton"
-        return "checkbox"
-    return "unknown"
 
 
 def _extract_form_field_values(file_path: str, include_empty: bool = False) -> list[dict]:
@@ -84,8 +65,9 @@ def _extract_form_field_values(file_path: str, include_empty: bool = False) -> l
                 continue
             seen.add(field_id)
 
-            # Get value — walk parent chain if needed
-            val = _resolve_inherited(annot, "/V")
+            # The value is the field's; a widget without a name can carry an old copy of it
+            parent = None if annot.get("/T") else annot.get("/Parent")
+            val = _resolve_inherited(annot if parent is None else parent.get_object(), "/V")
 
             val_str: str | None = None
             if val is not None:
@@ -96,18 +78,22 @@ def _extract_form_field_values(file_path: str, include_empty: bool = False) -> l
                     # Strip leading "/" from name-objects (e.g., "/Off" -> "Off")
                     val_str = val_str[1:]
 
+            if val_str is not None and _classify_field(annot) == "choice":
+                # What the form shows and field-info lists, not the value it exports
+                pairs = [o for o in _resolve_inherited(annot, "/Opt") or [] if isinstance(o, list)]
+                labels = {str(pair[0]).strip(): str(pair[-1]).strip() for pair in pairs if pair}
+                val_str = labels.get(val_str, val_str) or None
+
             if val_str is None and not include_empty:
                 continue
 
             entry: dict = {
                 "field_id": field_id,
                 "value": val_str,
-                "type": _field_type(annot),
+                "type": _classify_field(annot),
                 "page": page_num,
             }
             if entry["type"] == "checkbox":
-                from pdf_tool.commands.field_info import _extract_checkbox_values
-
                 checked_value = _extract_checkbox_values(annot)["checked_value"]
                 entry["checked"] = None if val_str is None else val_str == checked_value
             results.append(entry)
@@ -390,7 +376,7 @@ def read(
     ensure_input_size(file)
     form = load_form(file)
     if form is None:
-        ensure_not_encrypted(file)
+        ensure_no_password(file)
 
     if page is not None and pages is not None:
         typer.echo("Error: --page and --pages are mutually exclusive", err=True)

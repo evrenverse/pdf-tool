@@ -13,12 +13,27 @@ Versioning and keeps an [Unreleased] section.
   apart) is read too, and it stays valid after filling: Adobe Reader drops it
   when its checksum does not fit the data. The commands that need pages say so
   instead of working on the placeholder.
+- An encrypted PDF that opens without a password, as many authorities publish
+  their forms, works in every command. `info`, `field-info`, `read`, `find`,
+  `split`, and `merge` refused it, while `fill` and `write` took it. One that
+  asks for a password gets the same clear error everywhere.
 - `fill` and `batch` draw the filled values into the file instead of leaving
   that to the viewer, and drop the XFA copy of a form made with Adobe
   LiveCycle: Adobe Reader showed its old, empty data.
 - `fill` and `batch` take a nested field under the name `field-info` reports
   (`Bidder.Name`). They knew it by its last part only (`Name`), so the reported
   name was refused, and two fields with one last part could not be told apart.
+- `fill` and `batch` tick the option that was named. The index of a radio option
+  was counted along the page, while `field-info` lists the options in the order
+  of the field, so a value could tick another option without an error. Several
+  checkboxes that share one field name are one radio group, as viewers treat
+  them. A checkbox printed twice keeps both boxes in step, and one inside a
+  nested field is found.
+- `fill` refuses a value a checkbox or radio group does not know. Only
+  `--validate-only` did.
+- `field-info` shows the label of a radio option and marks read-only fields;
+  `fill` warns about them. `read` prints a list field as it is shown, not the
+  value it exports, and the field's own value where an old copy differs.
 - `fill` works with PyPDFForm 7. An install without the lock file took the
   current release, whose `fill()` no longer knows `flatten`, and every fill
   ended in an error. The next major version is excluded until it is tested.

@@ -39,6 +39,18 @@ pdf-tool merge first.pdf second.pdf --output merged.pdf
 pdf-tool split merged.pdf --pages 0-2,5 --output extract.pdf
 ```
 
+A checkbox takes `true`, `false`, or its on/off value. A radio group takes the
+value or label of an option, or its index in `radio_options`; the value is the
+safest. Any other value is refused and nothing is written. `field-info` marks a
+field the author locked as read-only. It reports checkboxes that belong together,
+where ticking one clears the others, as one radio group:
+
+```bash
+pdf-tool field-info form.pdf
+echo '{"Terms": true, "Payment": "Invoice"}' \
+  | pdf-tool fill form.pdf - --output filled.pdf --json
+```
+
 A dynamic XFA form (`info` reports `form_type: "xfa"`) takes the same `fill`.
 Its field ids are paths; the next row of a repeated group is added by naming it,
 as the `[ROWS]` lines of `read` tell:

@@ -3,103 +3,148 @@
 import json
 import re
 import sys
+from collections.abc import Iterable, Iterator
+from io import BytesIO
 from pathlib import Path
-from typing import NoReturn
+from typing import Any, NoReturn
 
 import typer
-from pypdf import PdfReader
+from pypdf import PdfReader, PdfWriter
+from pypdf.generic import NameObject
 from PyPDFForm import PdfWrapper
 
 from pdf_tool.commands.common import (
     atomic_output,
     ensure_input_size,
     ensure_json_size,
+    ensure_no_password,
     read_utf8,
+    resolve_inherited,
     walk_field_chain,
 )
-from pdf_tool.commands.field_info import extract_field_info
+from pdf_tool.commands.field_info import (
+    _classify_field,
+    _get_fully_qualified_name,
+    _on_state,
+    extract_field_info,
+)
 from pdf_tool.commands.validation import check_bounding_boxes
 from pdf_tool.xfa import NotAllowed, XfaError, XfaForm, load_form, write_form
 
+_BUTTONS = {"checkbox", "radio"}
 
-def open_form(file_path: str) -> PdfWrapper:
+
+def open_form(file: str) -> PdfWrapper:
     """The form with every field under the name ``field-info`` reports, its parents included.
 
     ``generate_appearance_streams`` draws the filled values into the file. Without it they show
     only in a viewer that draws them itself, and a form that carries XFA data beside its fields
     keeps the old data, which Adobe Reader shows instead.
     """
-    return PdfWrapper(file_path, use_full_widget_name=True, generate_appearance_streams=True)
+    return PdfWrapper(file, use_full_widget_name=True, generate_appearance_streams=True)
 
 
-def _normalize_field_value(field: dict, value: object) -> object:
-    """Map an accepted user value to the form PyPDFForm needs for filling.
+def fill_form(file: str, field_values: dict, target: str, readonly: bool = False) -> None:
+    """Write ``file`` with ``field_values``, which :func:`check_field_values` found valid."""
+    info = {f["field_id"]: f for f in extract_field_info(file)}
+    states: dict[str, str] = {}
+    others: dict[str, object] = {}
+    for name, value in field_values.items():
+        field = info.get(name, {"type": "unknown"})
+        if field["type"] in _BUTTONS:
+            states[name] = _button_state(field, value) or "Off"
+        elif field["type"] == "choice" and value in field["choice_options"]:
+            # By its place in the list: the label of one option can be the value of another.
+            others[name] = field["choice_options"].index(value)
+        else:
+            others[name] = value
+    pdf = open_form(file)
+    pdf.fill(others, readonly=readonly)
+    filled = BytesIO()
+    pdf.write(filled)
+    _press_buttons(PdfWriter(clone_from=filled), _pressed(file) | states, target)
 
-    Single source of truth for the validate/fill contract: a value is valid
-    if and only if this normalization yields something PyPDFForm fills to
-    exactly the validated state.
 
-    - checkbox: on-value string -> True, off-value string ("Off") -> False
-      (PyPDFForm coerces ANY non-empty raw string to truthy, so strings must
-      never reach it), booleans pass through
-    - radio: option export-value string -> 0-based int index (PyPDFForm
-      selects radios by index; a raw export string silently no-ops),
-      int indices pass through
-    - everything else: unchanged
+def _button_state(field: dict, value: object) -> str | None:
+    """The state a check box or radio group takes for ``value``; None when it knows no such value.
+
+    A check box takes true, false or the name of its state, a radio group the value or label of
+    an option or its index in ``radio_options``.
     """
-    if field["type"] == "checkbox" and isinstance(value, str):
-        if value == field["checked_value"]:
-            return True
-        if value == field["unchecked_value"]:
-            return False
-    elif field["type"] == "radio" and isinstance(value, str):
-        options = [o["value"] for o in field["radio_options"]]
-        if value in options:
-            return options.index(value)
-    return value
+    if field["type"] == "checkbox":
+        on, off = field["checked_value"], field["unchecked_value"]
+        if isinstance(value, bool):
+            return on if value else off
+        return value if isinstance(value, str) and value in (on, off) else None
+    options = field["radio_options"]
+    if isinstance(value, int) and not isinstance(value, bool):
+        return options[value]["value"] if 0 <= value < len(options) else None
+    for key in ("value", "label"):
+        for option in options:
+            if isinstance(value, str) and value and option.get(key) == value:
+                return option["value"]
+    return None
 
 
-def _normalize_field_values(file_path: str, field_values: dict) -> dict:
-    """Apply :func:`_normalize_field_value` to every known field in the dict."""
-    info = {f["field_id"]: f for f in extract_field_info(file_path)}
-    return {
-        name: (_normalize_field_value(info[name], value) if name in info else value)
-        for name, value in field_values.items()
+def _button_widgets(pages: Iterable[Any]) -> Iterator[tuple[str, Any, Any]]:
+    """Every widget of a check box or radio group: field name, widget and field."""
+    for page in pages:
+        for reference in page.get("/Annots") or []:
+            widget = reference.get_object()
+            if widget.get("/Subtype") == "/Widget" and _classify_field(widget) in _BUTTONS:
+                field = widget if widget.get("/T") else widget["/Parent"].get_object()
+                yield _get_fully_qualified_name(widget), widget, field
+
+
+def _pressed(file: str) -> dict[str, str]:
+    """The state every check box and radio group of ``file`` has now."""
+    states = {
+        name: resolve_inherited(field, "/V")
+        for name, _, field in _button_widgets(PdfReader(file).pages)
     }
+    return {name: str(state).lstrip("/") for name, state in states.items() if state is not None}
 
 
-def _check_field_values(file_path: str, field_values: dict, missing: list[str]) -> list[dict]:
-    """Validate checkbox/radio values against their allowed on-values/options.
+def _press_buttons(writer: PdfWriter, states: dict[str, str], target: str) -> None:
+    """Set check boxes and radio groups by the name of their state, and write the file.
+
+    PyPDFForm takes an option by its place on the page, which is not its place in the field: it
+    ticked another one than ``field-info`` had listed there. It also takes a check box printed
+    twice for a radio group, clears one of the two whatever it fills, and does not find every
+    box of a nested field.
+    """
+    for name, widget, field in _button_widgets(writer.pages):
+        if (state := states.get(name)) is not None:
+            field[NameObject("/V")] = NameObject(f"/{state}")
+            shown = state if _on_state(widget) in (state, None) else "Off"
+            widget[NameObject("/AS")] = NameObject(f"/{shown}")
+    writer.write(target)
+
+
+def fillable_names(pdf: PdfWrapper, file_path: str) -> set[str]:
+    buttons = (f["field_id"] for f in extract_field_info(file_path) if f["type"] in _BUTTONS)
+    return {*pdf.widgets, *buttons}
+
+
+def check_field_values(file_path: str, field_values: dict, missing: list[str]) -> list[dict]:
+    """The check box and radio values the form does not know, with what it takes instead.
 
     Returns a list of ``{"field": ..., "value": ..., "allowed": [...]}`` dicts.
-    Text and choice fields accept any value. A value counts as valid exactly
-    when :func:`_normalize_field_value` turns it into a well-typed fill value
-    (bool for checkboxes, in-range int index for radios) — the same
-    normalization the fill path applies before writing.
+    Text and choice fields accept any value.
     """
     info = {f["field_id"]: f for f in extract_field_info(file_path)}
     invalid: list[dict] = []
     for name, value in field_values.items():
-        if name in missing:
-            continue
         field = info.get(name)
-        if field is None:
+        if name in missing or field is None or field["type"] not in _BUTTONS:
             continue
-        normalized = _normalize_field_value(field, value)
-        if field["type"] == "checkbox":
-            allowed = [True, False, field["checked_value"], field["unchecked_value"]]
-            if not isinstance(normalized, bool):
-                invalid.append({"field": name, "value": value, "allowed": allowed})
-        elif field["type"] == "radio":
-            options = [o["value"] for o in field["radio_options"]]
-            indices = list(range(len(options)))
-            is_index = (
-                isinstance(normalized, int)
-                and not isinstance(normalized, bool)
-                and normalized in indices
-            )
-            if not is_index:
-                invalid.append({"field": name, "value": value, "allowed": options + indices})
+        if _button_state(field, value) is None:
+            if field["type"] == "checkbox":
+                allowed = [True, False, field["checked_value"], field["unchecked_value"]]
+            else:
+                options = [option["value"] for option in field["radio_options"]]
+                allowed = [*options, *range(len(options))]
+            invalid.append({"field": name, "value": value, "allowed": allowed})
     return invalid
 
 
@@ -280,11 +325,9 @@ def fill(
 
     Use 'pdf-tool field-info' to discover field names, checkbox on-values and
     radio options first, and 'fill --validate-only' to dry-run the values JSON
-    before writing. Checkbox on/off strings (e.g. "Yes"/"Off") and radio
-    option export values (e.g. "1") are normalized to the bool/index form the
-    PDF needs, so "Off" really unchecks and an export value really selects —
-    in both normal fill and validate mode. Field names come from the PDF's
-    widget list; type metadata from the annotation tree (field-info).
+    before writing. A checkbox takes true, false or its on/off string (e.g.
+    "Yes"/"Off"), a radio group the value or label of an option (e.g. "1") or
+    its index in radio_options; any other value is refused, nothing written.
 
     A dynamic XFA form ("Please wait..." on its only page) is filled in its own
     data; a value for the next row of a repeated group adds that row.
@@ -293,6 +336,7 @@ def fill(
         typer.echo(f"Error: file not found: {file}", err=True)
         raise typer.Exit(code=1)
     ensure_input_size(file)
+    ensure_no_password(file)
 
     # Read changes
     if changes == "-":
@@ -355,33 +399,33 @@ def fill(
         warnings = check_bounding_boxes(field_boxes)
     except Exception:
         pass  # Validation is best-effort, never block filling
+    locked = {f["field_id"] for f in extract_field_info(str(file)) if f.get("read_only")}
+    warnings += [f'"{name}" is read-only' for name in field_values if name in locked]
     if not output_json:
         for warning in warnings:
             typer.echo(f"Warning: {warning}", err=True)
 
-    available = set(pdf.widgets.keys())
+    available = fillable_names(pdf, str(file))
     missing = [name for name in field_values if name not in available]
+    invalid = check_field_values(str(file), field_values, missing)
 
     if validate_only:
-        invalid = _check_field_values(str(file), field_values, missing)
         _report_validation(field_values, missing, invalid, warnings, output_json)
 
-    # Validate field names (normal fill: any unknown field aborts, nothing written)
-    if missing:
+    # Any unknown field or value aborts, nothing written
+    if missing or invalid:
         if output_json:
-            _emit_filled([], missing, [], warnings)
+            _emit_filled([], missing, invalid, warnings)
+        elif invalid:
+            typer.echo(f"Error: invalid value: {_refused(invalid[0])}", err=True)
         else:
             typer.echo(f'Error: unknown field: "{missing[0]}"', err=True)
             typer.echo(f"Available fields: {', '.join(sorted(available))}", err=True)
         raise typer.Exit(code=1)
 
-    # Fill fields — normalize first (same mapping --validate-only accepts):
-    # checkbox on/off strings -> bool, radio export values -> int index
-    pdf.fill(_normalize_field_values(str(file), field_values), readonly=flatten)
-
     output_path = str(output) if output else str(file)
     with atomic_output(output_path) as tmp:
-        pdf.write(str(tmp))
+        fill_form(str(file), field_values, str(tmp), readonly=flatten)
 
     # Output summary
     if output_json:

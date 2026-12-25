@@ -6,7 +6,7 @@ from pathlib import Path
 import pdfplumber
 import typer
 
-from pdf_tool.commands.common import ensure_input_size, ensure_not_encrypted
+from pdf_tool.commands.common import ensure_input_size, ensure_no_password
 from pdf_tool.commands.structure import extract_form_structure
 from pdf_tool.xfa import load_form
 
@@ -56,7 +56,7 @@ def info(
     ensure_input_size(file)
     form = load_form(file)
     if form is None:
-        ensure_not_encrypted(file)
+        ensure_no_password(file)
 
     with pdfplumber.open(str(file)) as pdf:
         pages = []

@@ -137,6 +137,18 @@ def encrypted_pdf(fixtures_dir: Path) -> Path:
 
 
 @pytest.fixture
+def protected_pdf(acroform_pdf: Path) -> Path:
+    """The form of ``acroform_pdf`` as authorities publish it: open to read, closed to edit."""
+    from pypdf import PdfWriter
+
+    path = acroform_pdf.with_name("protected.pdf")
+    writer = PdfWriter(clone_from=acroform_pdf)
+    writer.encrypt("", "owner", algorithm="AES-128")
+    writer.write(path)
+    return path
+
+
+@pytest.fixture
 def p12_certificate(fixtures_dir: Path) -> Path:
     """Self-signed PKCS#12 certificate (passphrase 'test') for crypto signing."""
     import datetime

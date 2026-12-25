@@ -12,12 +12,13 @@ from pypdf import PdfReader
 
 from pdf_tool.commands.common import (
     ensure_input_size,
-    ensure_not_encrypted,
+    ensure_no_password,
     resolve_inherited,
     walk_field_chain,
 )
 from pdf_tool.xfa import load_form
 
+_READ_ONLY_FLAG_BIT = 1
 # Bit 15 (0-indexed: bit 16 in 1-indexed) of /Ff flags indicates radio button
 _RADIO_FLAG_BIT = 1 << 15
 # Bit 16 (0-indexed: bit 17 in 1-indexed) of /Ff flags indicates pushbutton
@@ -50,8 +51,26 @@ def _classify_field(annot: dict) -> str:
             return "radio"
         if flags & _PUSHBUTTON_FLAG_BIT:
             return "pushbutton"
-        return "checkbox"
+        # Boxes of one field with a state each: ticking one clears the others.
+        states = {_on_state(widget) for widget in _widgets_of(annot)} - {None}
+        return "radio" if len(states) > 1 else "checkbox"
     return "unknown"
+
+
+def _widgets_of(annot: dict) -> list[dict]:
+    """The widgets of the field ``annot`` belongs to: a widget without a name is one of several."""
+    parent = annot.get("/Parent")
+    if annot.get("/T") or parent is None:
+        return [annot]
+    kids = [kid.get_object() for kid in parent.get_object().get("/Kids") or []]
+    return [kid for kid in kids if not kid.get("/T")] or [annot]
+
+
+def _on_state(widget: dict) -> str | None:
+    """The name of the state a button shows when it is on."""
+    look = widget.get("/AP") or {}
+    names = [str(k).lstrip("/") for k in look.get("/N") or {}]
+    return next((name for name in names if name.lower() != "off"), None)
 
 
 def _get_field_flags(annot: dict) -> int:
@@ -82,42 +101,18 @@ def _extract_checkbox_values(annot: dict) -> dict:
     return {"checked_value": checked, "unchecked_value": unchecked}
 
 
-def _extract_radio_options(annot: dict, page_num: int) -> list[dict]:
-    """Extract radio button options from a radio group's Kids."""
-    parent = annot.get("/Parent")
-    if parent is None:
-        return []
-
-    parent_obj = parent.get_object()
-    kids = parent_obj.get("/Kids")
-    if not kids:
-        return []
-
+def _extract_radio_options(annot: dict) -> list[dict]:
+    """The options of a radio group: value, position, and the label the form exports."""
+    labels = resolve_inherited(annot, "/Opt") or []
     options: list[dict] = []
-    for kid_ref in kids:
-        kid = kid_ref.get_object()
-        rect = kid.get("/Rect")
-        rect_floats = [float(v) for v in rect] if rect else []
-
-        # Get value from appearance stream
-        ap = kid.get("/AP")
-        value = ""
-        if ap:
-            normal = ap.get("/N")
-            if normal and hasattr(normal, "keys"):
-                for k in normal:
-                    clean = str(k).lstrip("/")
-                    if clean.lower() != "off":
-                        value = clean
-                        break
-
-        options.append(
-            {
-                "value": value,
-                "rect": rect_floats,
-            }
-        )
-
+    for index, widget in enumerate(_widgets_of(annot)):
+        option = {
+            "value": _on_state(widget) or "",
+            "rect": [float(v) for v in widget.get("/Rect") or []],
+        }
+        if index < len(labels) and not isinstance(labels[index], list):
+            option["label"] = str(labels[index])
+        options.append(option)
     return options
 
 
@@ -155,8 +150,9 @@ def extract_field_info(file_path: str) -> list[dict]:
         - rect: [x0, y0, x1, y1] bounding box
         Plus type-specific keys:
         - checkbox: checked_value, unchecked_value
-        - radio: radio_options (list of {value, rect})
+        - radio: radio_options (list of {value, rect}, and label when the form has one)
         - choice: choice_options (list of strings)
+        - read_only: True for a field the author locked
     """
     reader = PdfReader(file_path)
     fields: list[dict] = []
@@ -198,9 +194,11 @@ def extract_field_info(file_path: str) -> list[dict]:
             if field_type == "checkbox":
                 entry.update(_extract_checkbox_values(annot))
             elif field_type == "radio":
-                entry["radio_options"] = _extract_radio_options(annot, page_num)
+                entry["radio_options"] = _extract_radio_options(annot)
             elif field_type == "choice":
                 entry["choice_options"] = _extract_choice_options(annot)
+            if _get_field_flags(annot) & _READ_ONLY_FLAG_BIT:
+                entry["read_only"] = True
 
             fields.append(entry)
 
@@ -251,7 +249,7 @@ def field_info(
         else:
             typer.echo("\n".join(f.line() for f in form.fields.values() if not f.hidden))
         return
-    ensure_not_encrypted(file)
+    ensure_no_password(file)
 
     fields = extract_field_info(str(file))
 
@@ -268,9 +266,13 @@ def field_info(
         if f["type"] == "checkbox":
             extra = f' on="{f["checked_value"]}" off="{f["unchecked_value"]}"'
         elif f["type"] == "radio":
-            options = ", ".join(o["value"] for o in f["radio_options"])
+            options = ", ".join(
+                f"{o['value']} ({o['label']})" if "label" in o else o["value"]
+                for o in f["radio_options"]
+            )
             extra = f" options: [{options}]"
         elif f["type"] == "choice":
             extra = f" options: [{', '.join(f['choice_options'])}]"
+        extra += " read-only" if f.get("read_only") else ""
         rect = ", ".join(str(round(v, 1)) for v in f["rect"])
         typer.echo(f'[{f["type"]:<11}] "{f["field_id"]}" (page {f["page"]}) rect=[{rect}]{extra}')
