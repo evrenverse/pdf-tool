@@ -19,6 +19,11 @@ from pdf_tool.commands.field_info import extract_field_info
 from pdf_tool.commands.validation import check_bounding_boxes
 
 
+def open_form(file_path: str) -> PdfWrapper:
+    """The form with every field under the name ``field-info`` reports, its parents included."""
+    return PdfWrapper(file_path, use_full_widget_name=True)
+
+
 def _normalize_field_value(field: dict, value: object) -> object:
     """Map an accepted user value to the form PyPDFForm needs for filling.
 
@@ -181,7 +186,7 @@ def fill(
 
     # Open PDF and check for form fields
     try:
-        pdf = PdfWrapper(str(file))
+        pdf = open_form(str(file))
     except Exception as e:
         typer.echo(f"Error: cannot open PDF: {e}", err=True)
         raise typer.Exit(code=1)
