@@ -28,6 +28,7 @@ from datetime import date
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
+from xml.parsers import expat
 
 from lxml import etree
 
@@ -277,7 +278,7 @@ class XfaForm:
 
     def _valid_state(self, packet: bytes | None, datasets: bytes) -> Any:
         """The saved state, when Adobe Reader would restore it."""
-        if not packet or self._root.get("restoreState") != "auto":
+        if not packet or not datasets or self._root.get("restoreState") != "auto":
             return None
         state = _parse(packet)
         if state.get("checksum") != self._checksum(datasets) or not _children(state, "subform"):
@@ -574,15 +575,8 @@ def _put_packets(writer: Any, packets: dict[str, bytes]) -> None:
 
 # --- the packets as text -----------------------------------------------------------------------
 
-_MARKUP = re.compile(
-    rb"<!--(?P<comment>.*?)-->|<!\[CDATA\[(?P<cdata>.*?)\]\]>|<\?(?P<pi>.*?)\?>"
-    rb"|</(?P<end>[^>\s]+)\s*>"
-    rb"|<(?P<start>[^\s/>]+)(?P<attributes>(?:\"[^\"]*\"|'[^']*'|[^>\"'])*?)(?P<empty>/?)>"
-    rb"|(?P<text>[^<]+)",
-    re.DOTALL,
-)
-_ATTRIBUTE = re.compile(rb"([^\s=]+)\s*=\s*(\"[^\"]*\"|'[^']*')", re.DOTALL)
-_BLANK = bytes(range(33))
+_ATTRIBUTE = re.compile(r"([^\s=]+)\s*=\s*(\"[^\"]*\"|'[^']*')")
+_BLANK = "".join(map(chr, range(33)))
 
 
 def _canonical(packet: bytes) -> bytes:
@@ -591,40 +585,46 @@ def _canonical(packet: bytes) -> bytes:
     The packet as it is, with one space before an attribute and none elsewhere in a tag, double
     quotes, an end tag for every element, and no blanks before a start tag.
     """
-    out: list[bytes] = []
-    text, depth = b"", 0
-    for found in _MARKUP.finditer(packet):
-        kind = found.lastgroup if found["start"] is None else "start"
-        if kind == "text":
-            text += _unquoted(found["text"]) if depth else b""
-        elif kind == "cdata":
-            text += found[0]
-        elif kind == "comment":
-            out += [text, found[0]]
-            text = b""
-        elif kind == "end":
-            out += [text, b"</", found["end"], b">"]
-            text = b""
+    tokens: list[str] = []
+    parser = expat.ParserCreate()
+    parser.DefaultHandler = tokens.append  # with no other handler: every token as it is written
+    parser.Parse(packet, True)
+
+    out: list[str] = []
+    text, depth, cdata = "", 0, False
+    for token in tokens:
+        if cdata or token == "<![CDATA[":
+            text += token
+            cdata = token != "]]>"
+        elif not token.startswith("<"):
+            text += _unquoted(token) if depth else ""
+        elif token.startswith("<!--"):
+            out += [text, token]
+            text = ""
+        elif token.startswith("</"):
+            out += [text, token[:-1].rstrip(), ">"]
+            text = ""
             depth -= 1
         else:
-            out.append(text if text.strip(_BLANK) else b"")
-            text = b""
-            if kind == "pi":
-                out += [b"<?", re.sub(rb"\s+", b" ", found["pi"], count=1), b"?>"]
+            out.append(text if text.strip(_BLANK) else "")
+            text = ""
+            if token.startswith("<?"):
+                out.append(re.sub(r"\s+", " ", token, count=1))
                 continue
-            out += [b"<", found["start"]]
-            for name, value in _ATTRIBUTE.findall(found["attributes"]):
-                out += [b" ", name, b'="', _unquoted(value[1:-1]), b'"']
-            out.append(b">")
-            if found["empty"]:
-                out += [b"</", found["start"], b">"]
+            tag, *attributes = token.rstrip("/>").split(maxsplit=1)
+            out.append(tag)
+            for name, value in _ATTRIBUTE.findall("".join(attributes)):
+                out += [" ", name, '="', _unquoted(value[1:-1]), '"']
+            if token.endswith("/>"):
+                out += ["></", tag[1:], ">"]
             else:
+                out.append(">")
                 depth += 1
-    return b"".join(out)
+    return "".join(out).encode()
 
 
-def _unquoted(text: bytes) -> bytes:
-    return text.replace(b"&quot;", b'"').replace(b"&apos;", b"'")
+def _unquoted(text: str) -> str:
+    return text.replace("&quot;", '"').replace("&apos;", "'")
 
 
 def _serialized(packet: Any) -> bytes:
