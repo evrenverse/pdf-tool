@@ -8,6 +8,7 @@ import typer
 
 from pdf_tool.commands.common import ensure_input_size, ensure_not_encrypted
 from pdf_tool.commands.structure import extract_form_structure
+from pdf_tool.xfa import load_form
 
 
 def _detect_page_size_label(width: float, height: float) -> str:
@@ -53,7 +54,9 @@ def info(
         raise typer.Exit(code=1)
 
     ensure_input_size(file)
-    ensure_not_encrypted(file)
+    form = load_form(file)
+    if form is None:
+        ensure_not_encrypted(file)
 
     with pdfplumber.open(str(file)) as pdf:
         pages = []
@@ -69,7 +72,7 @@ def info(
                 }
             )
 
-    form_fields = _get_form_fields(str(file))
+    form_fields = _get_form_fields(str(file)) if form is None else form.values()
 
     # When no AcroForm fields, detect form structure from page geometry
     structure = None
@@ -83,6 +86,8 @@ def info(
             "page_details": pages,
             "form_fields": form_fields,
         }
+        if form is not None:
+            data["form_type"] = "xfa"
         if structure is not None:
             data["form_structure"] = structure
         typer.echo(json.dumps(data, indent=2, ensure_ascii=False))
@@ -92,7 +97,10 @@ def info(
         for p in pages:
             typer.echo(f"Page {p['page']:>2}: {p['width']} x {p['height']} pt ({p['label']})")
 
-        if form_fields:
+        if form is not None:
+            typer.echo(f"\nForm Fields: {len(form_fields)} (dynamic XFA form, on no page)")
+            typer.echo("  read prints the whole form, field-info what each field takes")
+        elif form_fields:
             typer.echo(f"\nForm Fields: {len(form_fields)}")
             for f in form_fields:
                 ftype = f.get("type", "text")

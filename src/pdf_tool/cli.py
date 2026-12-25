@@ -62,7 +62,7 @@ app.command(
 
 from pdf_tool.commands.fill import fill as fill_cmd  # noqa: E402
 
-app.command(name="fill", help="Fill AcroForm fields by name.")(fill_cmd)
+app.command(name="fill", help="Fill AcroForm fields and dynamic XFA forms by name.")(fill_cmd)
 
 from pdf_tool.commands.write import write as write_cmd  # noqa: E402
 

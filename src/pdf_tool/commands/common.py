@@ -2,6 +2,7 @@
 
 - :func:`atomic_output` — crash-safe file writes (temp + os.replace)
 - :func:`ensure_not_encrypted` — clean error for encrypted PDFs
+- :func:`ensure_page_content` — clean error for forms that have no pages to work on
 - :func:`walk_field_chain` / :func:`resolve_inherited` — cycle-guarded
   AcroForm /Parent tree walks
 """
@@ -104,6 +105,19 @@ def atomic_output(path: str | Path) -> Iterator[Path]:
                 os.close(directory_fd)
     finally:
         tmp_path.unlink(missing_ok=True)
+
+
+def ensure_page_content(file: Path) -> None:
+    """Exit 1 for a dynamic XFA form: its one page only asks for Adobe Reader."""
+    from pdf_tool.xfa import load_form
+
+    if load_form(file) is not None:
+        typer.echo(
+            "Error: dynamic XFA form — its pages hold no content; "
+            "use info, field-info, read and fill",
+            err=True,
+        )
+        raise typer.Exit(code=1)
 
 
 def ensure_not_encrypted(file: Path) -> None:

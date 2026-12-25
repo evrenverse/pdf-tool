@@ -39,6 +39,17 @@ pdf-tool merge first.pdf second.pdf --output merged.pdf
 pdf-tool split merged.pdf --pages 0-2,5 --output extract.pdf
 ```
 
+A dynamic XFA form (`info` reports `form_type: "xfa"`) takes the same `fill`.
+Its field ids are paths; the next row of a repeated group is added by naming it:
+
+```bash
+pdf-tool read xfa.pdf
+echo '{"Bidder/Name": "Example LLC", "Item[1]/Text": "A second row"}' \
+  | pdf-tool fill xfa.pdf - --output filled.pdf --json
+```
+
+`warnings` name fields that are read-only, hidden, or calculated by the form.
+
 Mutating commands default to the input path when `--output` is omitted and use
 atomic replacement.
 

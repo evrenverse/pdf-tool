@@ -1,0 +1,14 @@
+{
+  "id": "fill-xfa-form",
+  "intent": "Fill the company field of a dynamic XFA form and verify it.",
+  "workflow": [
+    "read",
+    "fill",
+    "read"
+  ],
+  "success_criteria": [
+    "The form is read although its page is empty.",
+    "The filled form is written to a separate output.",
+    "The form's data hold the value."
+  ]
+}

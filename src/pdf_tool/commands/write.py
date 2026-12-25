@@ -16,6 +16,7 @@ from pdf_tool.commands.common import (
     atomic_output,
     ensure_input_size,
     ensure_json_size,
+    ensure_page_content,
     read_utf8,
 )
 
@@ -232,6 +233,7 @@ def write(
         typer.echo(f"Error: file not found: {file}", err=True)
         raise typer.Exit(code=1)
     ensure_input_size(file)
+    ensure_page_content(file)
 
     # Read changes
     if changes == "-":

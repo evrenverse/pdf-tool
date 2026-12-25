@@ -16,6 +16,7 @@ from pdf_tool.commands.common import (
     resolve_inherited,
     walk_field_chain,
 )
+from pdf_tool.xfa import load_form
 
 # Bit 15 (0-indexed: bit 16 in 1-indexed) of /Ff flags indicates radio button
 _RADIO_FLAG_BIT = 1 << 15
@@ -233,12 +234,23 @@ def field_info(
     Reports field_id, type, page, rect plus the values fill needs to know
     BEFORE writing: checkbox on/off values, radio options, choice options.
     Workflow: field-info -> fill --validate-only -> fill.
+
+    A field of a dynamic XFA form has no page and no rect; it carries its label
+    and value instead, and the text output leaves hidden fields out.
     """
     if not file.exists():
         typer.echo(f"Error: file not found: {file}", err=True)
         raise typer.Exit(code=1)
 
     ensure_input_size(file)
+    if (form := load_form(file)) is not None:
+        if output_json:
+            off_page: dict = {"page": None, "rect": []}
+            described = [f.describe() | off_page for f in form.fields.values()]
+            typer.echo(json.dumps(described, indent=2, ensure_ascii=False))
+        else:
+            typer.echo("\n".join(f.line() for f in form.fields.values() if not f.hidden))
+        return
     ensure_not_encrypted(file)
 
     fields = extract_field_info(str(file))

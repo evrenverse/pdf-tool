@@ -9,6 +9,14 @@ import tempfile
 import time
 from pathlib import Path
 
+from pypdf import PdfWriter
+from pypdf.generic import (
+    ArrayObject,
+    DictionaryObject,
+    NameObject,
+    StreamObject,
+    TextStringObject,
+)
 from reportlab.lib.pagesizes import A4
 from reportlab.pdfgen import canvas
 
@@ -58,6 +66,42 @@ def fill_form(binary: str, root: Path) -> None:
         raise RuntimeError(f"filled value missing from the page: {text}")
 
 
+def create_xfa_form(path: Path) -> None:
+    """A dynamic XFA form with one field: its page prints nothing of it."""
+    template = """<template xmlns="http://www.xfa.org/schema/xfa-template/2.8/">
+      <subform name="form"><field name="company"><ui><textEdit/></ui>
+      <caption><value><text>Company</text></value></caption></field></subform></template>"""
+    datasets = """<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"
+      ><xfa:data><form><company/></form></xfa:data></xfa:datasets>"""
+    writer = PdfWriter()
+    writer.add_blank_page(*A4)
+    packets = ArrayObject()
+    for name, content in (("template", template), ("datasets", datasets)):
+        stream = StreamObject()
+        stream.set_data(content.encode())
+        packets += [TextStringObject(name), writer._add_object(stream)]
+    writer.root_object[NameObject("/AcroForm")] = DictionaryObject(
+        {NameObject("/Fields"): ArrayObject(), NameObject("/XFA"): packets}
+    )
+    writer.write(path)
+
+
+def fill_xfa_form(binary: str, root: Path) -> None:
+    form = root / "xfa.pdf"
+    values = root / "xfa.json"
+    filled = root / "xfa-filled.pdf"
+    create_xfa_form(form)
+    values.write_text(json.dumps({"company": "Example Ltd"}), encoding="utf-8")
+
+    printed = run(binary, "read", str(form))
+    if '"company": ""  Company' not in printed:
+        raise RuntimeError(f"expected the form's one field, got {printed}")
+    run(binary, "fill", str(form), str(values), "--output", str(filled))
+    kept = json.loads(run(binary, "read", str(filled), "--fields", "company", "--values-only"))
+    if kept != {"company": "Example Ltd"}:
+        raise RuntimeError(f"filled value missing from the form's data: {kept}")
+
+
 def main() -> None:
     started = time.monotonic()
     binary = shutil.which("pdf-tool")
@@ -87,15 +131,16 @@ def main() -> None:
             raise RuntimeError(f"overlay text missing from final PDF: {sorted(words)}")
 
         fill_form(binary, root)
+        fill_xfa_form(binary, root)
 
     print(
         json.dumps(
             {
                 "schema_version": "1",
                 "tool": "pdf-tool",
-                "evals": ["locate-edit-verify", "fill-form"],
+                "evals": ["locate-edit-verify", "fill-form", "fill-xfa-form"],
                 "passed": True,
-                "commands": 8,
+                "commands": 11,
                 "duration_ms": round((time.monotonic() - started) * 1000),
             },
             indent=2,

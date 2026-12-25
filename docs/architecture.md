@@ -12,7 +12,7 @@ Typer command layer  ------> JSON stdout / diagnostics stderr
         v
 validation + bounded page/JSON selection
         |
-        +--> pypdf / pdfplumber / PyPDFForm / pyHanko
+        +--> pypdf / pdfplumber / PyPDFForm / pyHanko / lxml (XFA)
         |
         v
 same-directory temporary file -> reopen/check -> fsync -> atomic replace
@@ -20,9 +20,10 @@ same-directory temporary file -> reopen/check -> fsync -> atomic replace
 
 `src/pdf_tool/cli.py` registers commands. `commands/common.py` owns shared file,
 size, atomic-write, and parser guards. Individual command modules keep their
-input and output contracts local. Bundled schemas live in
-`src/pdf_tool/schemas`. `evals` invokes the real CLI through a synthetic
-locate-edit-verify workflow.
+input and output contracts local. `xfa.py` merges the template and data packets
+of a dynamic XFA form; the form commands ask it first. Bundled schemas live in
+`src/pdf_tool/schemas`. `evals` invokes the real CLI through synthetic
+locate-edit-verify and form workflows.
 
 `read --image` is the only command that requires an external executable:
 Poppler's `pdftoppm`. Cryptographic signing uses local certificate material and
