@@ -1,9 +1,12 @@
 """Dynamic XFA forms: a synthetic form as Adobe's form server writes them, through the CLI."""
 
+import base64
+import hashlib
 import json
 from io import BytesIO
 
 import pytest
+from lxml import etree
 from pypdf import PdfReader, PdfWriter
 from pypdf.constants import UserAccessPermissions
 from pypdf.generic import (
@@ -17,6 +20,7 @@ from reportlab.pdfgen import canvas
 from typer.testing import CliRunner
 
 from pdf_tool.cli import app
+from pdf_tool.xfa import _canonical
 
 runner = CliRunner()
 
@@ -52,6 +56,7 @@ TEMPLATE = """<template xmlns="http://www.xfa.org/schema/xfa-template/2.8/">
     <field name="total"><ui><numericEdit/></ui>
       <calculate><script>1 + 1</script></calculate></field>
     <field name="secret" presence="hidden"><ui><textEdit/></ui></field>
+    <field name="logo"><ui><imageEdit/></ui></field>
     <field name="company" access="readOnly"><bind match="global"/>
       <ui><textEdit/></ui></field>
     <subform name="group"><bind match="none"/>
@@ -62,8 +67,39 @@ TEMPLATE = """<template xmlns="http://www.xfa.org/schema/xfa-template/2.8/">
 </subform></template>"""
 DATASETS = """<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form>
 <company>Old Ltd</company><data><staff/><signed>2026-01-31</signed><agreed>no</agreed>
-<number>A-17</number><item><text>first</text></item></data><untouched>stays</untouched>
+<number>A-17</number><logo>/9j/4AAQSkZJRgABAQEBLAEsAAD</logo>
+<item><text>first</text></item></data><untouched>stays</untouched>
 </form></xfa:data></xfa:datasets>"""
+# A form Adobe Reader saved with its state: rows the data do not tell apart, and what is locked.
+SAVED_TEMPLATE = """<template xmlns="http://www.xfa.org/schema/xfa-template/2.8/">
+<?designer  two  blanks?><subform name='form' restoreState="auto"><variables/>
+  <subform name="part">
+    <subform name="extra"><occur min="0" max="-1"/><bind match="none"/>
+      <field name="more"><ui><textEdit/></ui></field></subform></subform>
+  <field name="buyer"><ui><textEdit/></ui></field>
+  <draw><value><text>For the office only</text></value></draw>
+  <subform name="annex"><occur min="1" max="-1"/><bind match="none"/>
+    <field name="no"><ui><textEdit/></ui></field>
+    <subform name="what"><field name="text"><ui><textEdit/></ui></field></subform></subform>
+  <subformSet name="owners"><occur min="1" max="-1"/>
+    <subform name="owner"><field name="name"><ui><textEdit multiLine="1"/></ui></field></subform>
+  </subformSet>
+  <subform name="fixed"><occur min="1" max="-1"/>
+    <field name="line"><ui><textEdit/></ui></field></subform>
+  <subform name="note"><draw><value><text>&quot;Note&quot;</text></value></draw></subform>
+  <subform name="note"><field name="text"><ui><textEdit/></ui></field></subform>
+</subform></template>"""
+SAVED_DATASETS = """<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form>
+<buyer>The office</buyer><no>1</no><what><text>plan</text></what><no>2</no><what><text/></what>
+<owner><name>Ann</name></owner><owner><name>Ben&#xD;Berlin</name></owner>
+<fixed><line>price</line></fixed></form></xfa:data></xfa:datasets>"""
+SAVED_STATE = """<form checksum="{}" xmlns="http://www.xfa.org/schema/xfa-form/2.8/">
+<subform name="form"><variables/><field name="buyer" access="protected"/><draw presence="hidden"/>
+<instanceManager name="_annex"/><subform name="annex"><field name="no" access="protected"/></subform
+><subform name="annex"/><subform name="heading"/>
+<instanceManager name="_owners"/><subformSet name="owners"/><subformSet name="owners"/>
+<instanceManager name="_fixed"/><subform name="fixed"><field name="line" access="protected"/>
+</subform><pageSet/></subform></form>"""
 # Every reserved bit is 1, as the PDF reference asks.
 PRINT_ONLY = UserAccessPermissions(0xFFFFF0C0) | UserAccessPermissions.PRINT
 MAY_FILL = PRINT_ONLY | UserAccessPermissions.FILL_FORM_FIELDS
@@ -71,7 +107,11 @@ MAY_FILL = PRINT_ONLY | UserAccessPermissions.FILL_FORM_FIELDS
 
 @pytest.fixture
 def make_form(tmp_path):
-    def make(permissions: UserAccessPermissions | None = MAY_FILL, fields: bool = False):
+    def make(
+        permissions: UserAccessPermissions | None = MAY_FILL,
+        fields: bool = False,
+        packets_of=(("template", TEMPLATE), ("datasets", DATASETS)),
+    ):
         page = BytesIO()
         c = canvas.Canvas(page)
         c.drawString(72, 700, "Please wait...")
@@ -80,7 +120,7 @@ def make_form(tmp_path):
         c.save()
         writer = PdfWriter(clone_from=page)
         packets = ArrayObject()
-        for name, content in (("template", TEMPLATE), ("datasets", DATASETS)):
+        for name, content in packets_of:
             stream = StreamObject()
             stream.set_data(content.encode())
             packets += [TextStringObject(name), writer._add_object(stream.flate_encode())]
@@ -101,6 +141,19 @@ def make_form(tmp_path):
 @pytest.fixture
 def xfa_pdf(make_form):
     return make_form()
+
+
+@pytest.fixture
+def make_saved_form(make_form):
+    def make(checksum: str | None = None):
+        text = _canonical(SAVED_TEMPLATE.encode()) + _canonical(SAVED_DATASETS.encode())
+        checksum = checksum or base64.b64encode(hashlib.sha1(text).digest()).decode()
+        state = SAVED_STATE.format(checksum)
+        return make_form(
+            packets_of=(("template", SAVED_TEMPLATE), ("datasets", SAVED_DATASETS), ("form", state))
+        )
+
+    return make
 
 
 def run_json(*args, code=0, **kwargs):
@@ -151,6 +204,7 @@ def test_field_info_tells_what_each_field_takes(xfa_pdf):
         "data/number": {"type": "text", "label": "", "value": "A-17", "read_only": True},
         "data/total": {"type": "number", "label": "", "value": None, "calculated": True},
         "data/secret": {"type": "text", "label": "", "value": None, "hidden": True},
+        "data/logo": {"type": "image", "label": "", "value": "(image)"},
         "data/note": {"type": "text", "label": "", "value": None},
         "data/item[0]/text": {"type": "text", "label": "", "value": "first"},
     }
@@ -168,6 +222,7 @@ def test_read_prints_the_form_in_reading_order(xfa_pdf):
         '[FORM]  "company": "Old Ltd"  Company',
     ]
     assert '"data/secret"' not in result.stdout
+    assert "4AAQ" not in result.stdout  # a logo is no text
     assert 'a value for "data/item[1]/..." adds the next row' in result.stdout
     [page] = run_json("read", xfa_pdf)
     assert page["page"] is None
@@ -184,7 +239,7 @@ def test_read_named_fields(xfa_pdf):
 
 def test_info_reports_the_form(xfa_pdf):
     data = run_json("info", xfa_pdf)
-    assert (data["form_type"], len(data["form_fields"])) == ("xfa", 10)
+    assert (data["form_type"], len(data["form_fields"])) == ("xfa", 11)
     assert "dynamic XFA form" in runner.invoke(app, ["info", str(xfa_pdf)]).stdout
 
 
@@ -314,6 +369,110 @@ def test_fill_respects_the_authors_permission(make_form):
     result = runner.invoke(app, ["fill", str(source), "-"], input='{"company": "New Ltd"}')
     assert (result.exit_code, "does not permit" in result.output) == (1, True)
     assert source.read_bytes() == before
+
+
+def test_the_saved_state_tells_rows_and_what_is_locked(make_saved_form):
+    form = make_saved_form()
+    fields = {f["field_id"]: f for f in run_json("field-info", form)}
+
+    assert {name: f["value"] for name, f in fields.items()} == {
+        "part/more": None,
+        "buyer": "The office",
+        "no": "1",
+        "what/text": "plan",
+        "no[1]": "2",
+        "what[1]/text": None,
+        "owner/name": "Ann",
+        "owner[1]/name": "Ben\nBerlin",
+        "fixed[0]/line": "price",
+        "note[1]/text": None,
+    }
+    assert [name for name, f in fields.items() if f.get("read_only")] == [
+        "buyer",
+        "no",
+        "fixed[0]/line",
+    ]
+    assert [name for name, f in fields.items() if f.get("new_row")] == ["part/more"]
+    text = runner.invoke(app, ["read", str(form)]).stdout
+    assert "For the office only" not in text
+    assert [line for line in text.splitlines() if line.startswith("[ROWS]")] == [
+        '[ROWS]  a value for "no[2]" adds the next row',
+        '[ROWS]  a value for "owner[2]/..." adds the next row',
+    ]
+
+
+def test_a_state_that_does_not_belong_to_the_data_counts_for_nothing(make_saved_form):
+    fields = {f["field_id"]: f for f in run_json("field-info", make_saved_form("c3RhbGU="))}
+    assert not any(f.get("read_only") for f in fields.values())
+    assert list(fields) == [
+        "part/more",
+        "buyer",
+        "no",
+        "what/text",
+        "owner/name",
+        "fixed[0]/line",
+        "note[1]/text",
+    ]
+
+
+def test_fill_keeps_the_saved_state_and_lists_new_rows_in_it(make_saved_form):
+    form = make_saved_form()
+    before = values_of(form)
+    values = {
+        "part/more": "x",
+        "no[2]": "3",
+        "what[3]/text": "table > 2",
+        "owner[2]/name": "Cid\nCologne",
+        "note[1]/text": "last",
+    }
+    fill(form, values)
+    fill(form, {"buyer": "Another"})
+
+    fields = {f["field_id"]: f for f in run_json("field-info", form)}
+    filled = {name: f["value"] for name, f in fields.items()}
+    added = {"what[2]/text": None, "no[3]": None}
+    assert filled == before | values | added | {"buyer": "Another"}
+    # Still locked, so the checksum fits the new data: Adobe Reader drops the state otherwise.
+    assert [name for name, f in fields.items() if f.get("read_only")] == [
+        "buyer",
+        "no",
+        "fixed[0]/line",
+    ]
+    packets = PdfReader(form).xfa
+    assert b"Cid&#xD;Cologne" in packets["datasets"]
+    [state] = etree.fromstring(packets["form"])
+    listed = [(etree.QName(e).localname, e.get("name")) for e in state]
+    assert listed == [
+        ("variables", None),
+        ("instanceManager", "_part"),
+        ("subform", "part"),
+        ("field", "buyer"),
+        ("draw", None),
+        ("instanceManager", "_annex"),
+        *[("subform", "annex")] * 4,
+        ("subform", "heading"),
+        ("instanceManager", "_owners"),
+        *[("subformSet", "owners")] * 3,
+        ("instanceManager", "_fixed"),
+        ("subform", "fixed"),
+        ("pageSet", None),
+    ]
+    assert [(etree.QName(e).localname, e.get("name")) for e in state[2]] == [
+        ("instanceManager", "_extra"),
+        ("subform", "extra"),
+    ]
+
+
+def test_the_checksum_is_taken_of_the_packet_without_its_layout():
+    packet = b"""<?xml version='1.0'?>
+<a  b = 'x &quot;y&quot;'
+   c="&amp;"><?pi  two  blanks?>  <!-- kept -->
+  <d/> text &apos;1&apos; <e> </e><![CDATA[<raw>]]></a >
+"""
+    assert _canonical(packet) == (
+        b"""<?xml version='1.0'?><a b="x "y"" c="&amp;"><?pi two  blanks?>  <!-- kept -->"""
+        b"""<d></d> text '1' <e> </e><![CDATA[<raw>]]></a>"""
+    )
 
 
 @pytest.mark.parametrize(

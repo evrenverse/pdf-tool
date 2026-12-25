@@ -7,19 +7,28 @@ in. There is no AcroForm field, so text extraction, widgets and coordinates say 
 :class:`XfaForm` puts both packets together as a viewer does, as far as reading and filling need
 it: a named subform or field takes the next data element of its name, one with
 ``bind match="none"`` or without a name is transparent, and a repeated subform has one row per
-data element. The form's scripts do not run. Filling changes the data packet alone, appended to
-the file, so everything else (rights for Adobe Reader included) stays as the author left it.
+data element. The form's scripts do not run.
+
+Adobe Reader saves the state of the form beside the data (the ``form`` packet): the rows of
+transparent parts, and what the author locked or hid. It drops all of that when the packet's
+checksum over template and data is wrong, so filling writes a new one, and a new row is listed
+there as well. Everything else is appended to and stays as the author left it, the rights for
+Adobe Reader included.
 """
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import re
 from collections import Counter
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from datetime import date
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
+from xml.parsers import expat
 
 from lxml import etree
 
@@ -41,6 +50,9 @@ _TYPES = {
     "barcode": "barcode",
 }
 FILLABLE = {"text", "number", "date", "checkbox", "choice", "radio"}
+# What repeats, and what the saved state lists of a container.
+_REPEATING = {"subform", "subformSet"}
+_SAVED = _REPEATING | {"field", "draw", "exclGroup", "area"}
 
 
 class XfaError(ValueError):
@@ -63,11 +75,12 @@ class _Group:
     name: str = ""
     parent: _Group | None = None
     node: Any = None
+    at: int = 0  # the elements of its name before it
 
-    def element(self) -> Any:
+    def element(self, group: bool = True) -> Any:
         if self.node is None:
             assert self.parent is not None
-            self.node = etree.SubElement(self.parent.element(), self.name)
+            self.node = _insert(self.parent.element(), self.name, self.at, group)
         return self.node
 
 
@@ -86,7 +99,7 @@ class XfaField:
     read_only: bool = False
     hidden: bool = False
     calculated: bool = False
-    new_row: bool = False
+    new_row: _Row | None = None  # the row it belongs to, when the form does not have it yet
     place: _Group = field(default_factory=lambda: _Group(""), repr=False)
 
     def describe(self) -> dict[str, Any]:
@@ -136,11 +149,112 @@ class XfaField:
 
 
 @dataclass
-class _Rows:
-    count: int
-    maximum: int  # -1: no limit
-    parent: _Group
-    name: str
+class _Saved:
+    """A container of the form with what Adobe Reader saved of it beside the data.
+
+    The state lists only what differs from the template: ``node`` is None for a container it
+    leaves out. A repeated part is listed as an ``instanceManager`` followed by its rows.
+    """
+
+    template: Any
+    node: Any = None
+    parent: _Saved | None = None
+    index: int = 0
+    rows: dict[Any, int] = field(default_factory=dict)  # per repeated part in it
+
+    def listed(self) -> dict[Any, list[Any]]:
+        """Per listed child of the template: its saved elements, a row's manager first."""
+        found: dict[Any, list[Any]] = {}
+        if self.node is None:
+            return found
+        children = iter([child for child in self.template if _tag(child) in _SAVED])
+        rows: list[Any] = []
+        for child in self.node:
+            kind, name = _tag(child), child.get("name", "")
+            if kind in _REPEATING:
+                # Any other one is a table header, printed again on the next page.
+                if rows and rows[0].get("name", "") == f"_{name}":
+                    rows.append(child)
+            elif kind == "instanceManager":
+                owner = _next(children, _REPEATING, name[1:])
+                rows = found[owner] = [child]
+            elif kind in _SAVED:
+                found[_next(children, {kind}, name)] = [child]
+        found.pop(None, None)
+        for element, entries in found.items():
+            if _tag(element) in _REPEATING and (maximum := _occurs(element)[1]) >= 0:
+                del entries[maximum + 1 :]
+        return found
+
+    def add_row(self, child: Any) -> None:
+        """Save that ``child`` has one row more; the data tell it for a part of their own."""
+        if child in self.listed() or not _is_bound(child):
+            self._entries(child)[-1].addnext(self._new(_tag(child), child.get("name")))
+
+    def _entry(self) -> Any:
+        if self.node is None:
+            assert self.parent is not None
+            entries = self.parent._entries(self.template)
+            self.node = entries[self.index + (_tag(self.template) in _REPEATING)]
+        return self.node
+
+    def _entries(self, child: Any) -> list[Any]:
+        """The saved elements of ``child``, listed now when the state left them out."""
+        node, listed = self._entry(), self.listed()
+        if child in listed:
+            return listed[child]
+        order = list(self.template)
+        kinds = _REPEATING if _tag(child) in _REPEATING else {_tag(child)}
+        name = child.get("name", "")
+        # Parts of one name are told apart by their order alone: all of them are listed, or none.
+        for twin in order:
+            if _tag(twin) not in kinds or twin.get("name", "") != name:
+                continue
+            entries = [self._new(_tag(twin), name or None)]
+            if kinds is _REPEATING:
+                entries = [self._new("instanceManager", f"_{name}")]
+                entries += [self._new(_tag(twin), name or None) for _ in range(self.rows[twin])]
+            before = [e for e in listed if order.index(e) < order.index(twin)]
+            if before:
+                last = listed[max(before, key=order.index)][-1]
+                for entry in reversed(entries):
+                    last.addnext(entry)
+            else:
+                at = sum(_tag(e) not in _SAVED | {"instanceManager", "pageSet"} for e in node)
+                node[at:at] = entries
+            listed[twin] = entries
+        return listed[child]
+
+    def _new(self, tag: str, name: str | None) -> Any:
+        assert self.node is not None
+        namespace = etree.QName(self.node).namespace
+        element = etree.Element(etree.QName(namespace, tag))
+        if name is not None:
+            element.set("name", name)
+        return element
+
+
+@dataclass
+class _Row:
+    """A row the form does not have yet: the next of a repeated part, or an optional part."""
+
+    template: Any
+    group: _Group
+    saved: _Saved
+    names: dict[str, int]  # per data element of a row: how many of its name stand before it
+    groups: set[str]  # those of them that hold other elements
+
+    def ids(self) -> list[str]:
+        """What the ids of its fields begin with."""
+        return [f"{self.group.path}{name}[{at}]" for name, at in self.names.items()]
+
+    def add(self, state: bool) -> None:
+        """Add it to the data, and to the saved ``state`` when the form has one."""
+        parent = self.group.element()
+        for name, at in self.names.items():
+            _insert(parent, name, at, name in self.groups)
+        if state:
+            self.saved.add_row(self.template)
 
 
 class XfaForm:
@@ -155,60 +269,112 @@ class XfaForm:
         self._data = self._datasets.find(f"{{{_XFA_DATA}}}data")
         if self._data is None:
             self._data = etree.SubElement(self._datasets, f"{{{_XFA_DATA}}}data")
+        self._root: Any = next(iter(_children(self._template, "subform")), None)
+        if self._root is None:
+            raise XfaError("the XFA template holds no form")
+        self._digest = hashlib.sha1(_canonical(packets["template"]), usedforsecurity=False)
+        self._state = self._valid_state(packets.get("form"), packets.get("datasets", b""))
         self._merge()
+
+    def _valid_state(self, packet: bytes | None, datasets: bytes) -> Any:
+        """The saved state, when Adobe Reader would restore it."""
+        if not packet or not datasets or self._root.get("restoreState") != "auto":
+            return None
+        state = _parse(packet)
+        if state.get("checksum") != self._checksum(datasets) or not _children(state, "subform"):
+            return None
+        return state
+
+    def _checksum(self, datasets: bytes) -> str:
+        digest = self._digest.copy()
+        digest.update(_canonical(datasets))
+        return base64.b64encode(digest.digest()).decode()
 
     def _merge(self) -> None:
         self.fields: dict[str, XfaField] = {}
         self.lines: list[str] = []
-        self.rows: dict[str, _Rows] = {}
-        self._taken: Counter[tuple[Any, str]] = Counter()
+        self.rows: list[_Row] = []  # that a value for one of their fields adds
+        self._taken: Counter[tuple[str, str]] = Counter()
         self._by_node: dict[Any, str] = {}
-        root = next(iter(_children(self._template, "subform")), None)
-        if root is None:
-            raise XfaError("the XFA template holds no form")
+        self._open = 0  # fields so far that take input
+        root = self._root
         name = root.get("name")
         top = _Group("", node=self._data)
         if name and _match(root) != "none":
             found = [e for e in self._data if _tag(e) == name]
             top = _Group("", name, top, found[0] if found else None)
-        self._contents(root, top, _Flags().inside(root))
+        node = None if self._state is None else _children(self._state, "subform")[0]
+        self._contents(top, _Flags().inside(root, node), _Saved(root, node))
 
     # --- reading -------------------------------------------------------------------------
 
-    def _contents(self, container: Any, group: _Group, flags: _Flags) -> None:
-        for element in _in_reading_order(container):
-            kind = _tag(element)
+    def _contents(self, group: _Group, flags: _Flags, saved: _Saved) -> None:
+        listed = saved.listed()
+        for element in _in_reading_order(saved.template):
+            kind, entries = _tag(element), listed.get(element, [])
+            if kind in _REPEATING:
+                self._part(element, group, flags, saved, entries)
+                continue
+            node = entries[0] if entries else None
+            inner = flags.inside(element, node)
             if kind == "draw":
-                if (text := _printed(element)) and not flags.inside(element).hidden:
+                if (text := _printed(element)) and not inner.hidden:
                     self.lines.append(text)
             elif kind == "field":
-                self._field(element, group, flags.inside(element))
+                self._field(element, group, inner)
             elif kind == "exclGroup" and element.get("name") and _match(element) != "none":
-                self._radio(element, group, flags.inside(element))
-            elif kind == "subform" and element.get("name") and _match(element) != "none":
-                self._subform(element, group, flags.inside(element))
+                self._radio(element, group, inner)
             else:
-                self._contents(element, group, flags.inside(element))
+                self._contents(group, inner, _Saved(element, node, saved))
 
-    def _subform(self, element: Any, group: _Group, flags: _Flags) -> None:
+    def _part(
+        self, element: Any, group: _Group, flags: _Flags, saved: _Saved, entries: list[Any]
+    ) -> None:
+        """A subform or subform set, once per row."""
         name = element.get("name")
+        bound = _is_bound(element)
         minimum, maximum = _occurs(element)
-        first = self._taken[(group.node, name)] if group.node is not None else 0
-        nodes = [] if group.node is None else [e for e in group.node if _tag(e) == name][first:]
-        if maximum >= 0:
-            nodes = nodes[:maximum]
-        if group.node is not None:
-            self._taken[(group.node, name)] += max(len(nodes), 1)
+        first = self._taken[(group.path, name)] if bound else 0
+        nodes: list[Any] = []
+        if bound and group.node is not None:
+            nodes = [e for e in group.node if _tag(e) == name][first:]
+            nodes = nodes[:maximum] if maximum >= 0 else nodes
+        # The data do not tell the rows of a transparent part apart, the saved state does.
+        count = max(minimum, len(nodes) if bound else len(entries) - 1)
+        if not bound and self._state is None:
+            count = maximum = 1
+        saved.rows[element] = count
         repeats = maximum != 1
-        for index, node in enumerate(nodes or [None], start=first):
-            path = f"{group.path}{name}{f'[{index}]' if repeats or index else ''}/"
-            row = flags.of_new_row() if node is None and minimum == 0 else flags
-            self._contents(element, _Group(path, name, group, node), row)
-        if repeats:
-            self.rows[f"{group.path}{name}"] = _Rows(first + len(nodes), maximum, group, name)
-            if nodes and not flags.hidden and (maximum < 0 or len(nodes) < maximum):
-                following = f"{group.path}{name}[{first + len(nodes)}]/"
-                self.lines.append(f'[ROWS]  a value for "{following}..." adds the next row')
+        row = None if count else self._row(element, group, saved, first)
+        for index in range(count or 1):
+            still_open = self._open
+            node = entries[index + 1] if index + 1 < len(entries) else None
+            inner = flags.inside(element, node, row)
+            inside = group
+            if bound:
+                at = first + index
+                path = f"{group.path}{name}{f'[{at}]' if repeats or at else ''}/"
+                found = nodes[index] if index < len(nodes) else None
+                inside = _Group(path, name, group, found, at)
+                self._taken[(group.path, name)] += 1
+            self._contents(inside, inner, _Saved(element, node, saved, index))
+        # A table the author locked, or one that takes no input, gets no further row.
+        if repeats and count and self._open > still_open and (maximum < 0 or count < maximum):
+            following = self._row(element, group, saved, first + count)
+            if following.names:
+                self.rows.append(following)
+                start = following.ids()[0]
+                start = f"{start}/..." if next(iter(following.names)) in following.groups else start
+                self.lines.append(f'[ROWS]  a value for "{start}" adds the next row')
+
+    def _row(self, element: Any, group: _Group, saved: _Saved, first: int) -> _Row:
+        if _is_bound(element):
+            name = element.get("name")
+            return _Row(element, group, saved, {name: first}, {name})
+        bound = list(_bound_in(element))
+        names = {e.get("name"): self._taken[(group.path, e.get("name"))] for e in bound}
+        groups = {e.get("name") for e in bound if _tag(e) == "subform"}
+        return _Row(element, group, saved, names, groups)
 
     def _place(self, element: Any, group: _Group) -> _Group:
         """Where the value of a field lies: its own next element, or the shared one."""
@@ -219,19 +385,21 @@ class XfaForm:
                 return _Group(self._by_node[node], name, group, node)
             if node is not None:
                 return _Group(name, name, group, node)
-        first = self._taken[(group.node, name)] if group.node is not None else 0
+        first = self._taken[(group.path, name)]
         nodes = [] if group.node is None else [e for e in group.node if _tag(e) == name][first:]
-        if group.node is not None:
-            self._taken[(group.node, name)] += 1
+        self._taken[(group.path, name)] += 1
         path = f"{group.path}{name}{f'[{first}]' if first else ''}"
-        return _Group(path, name, group, nodes[0] if nodes else None)
+        return _Group(path, name, group, nodes[0] if nodes else None, first)
 
     def _add(self, element: Any, place: _Group, flags: _Flags, **details: Any) -> None:
         if place.node is not None:
             self._by_node[place.node] = place.path
+        value = _default(element) if place.node is None else _text(place.node)
+        if details["type"] == "image" and value:
+            value = "(image)"  # the data hold it as base64
         found = XfaField(
             field_id=place.path,
-            value=_default(element) if place.node is None else _text(place.node),
+            value=value,
             read_only=flags.read_only,
             hidden=flags.hidden,
             calculated=any(_children(c, "script") for c in _children(element, "calculate")),
@@ -248,6 +416,7 @@ class XfaForm:
             self.fields[place.path] = found
         if not flags.hidden:
             self.lines.append(found.line())
+            self._open += found.type in FILLABLE and not found.read_only
 
     def _field(self, element: Any, group: _Group, flags: _Flags) -> None:
         kind = _TYPES.get(_widget(element))
@@ -290,7 +459,7 @@ class XfaForm:
         found = self._find(field_id)
         text = _stored(found, value)
         new = found.place.node is None
-        element = found.place.element()
+        element = found.place.element(group=False)
         for child in list(element):
             element.remove(child)
         element.text = text
@@ -300,22 +469,28 @@ class XfaForm:
             found.value = _text(element)
 
     def _find(self, field_id: str) -> XfaField:
-        """The field; the next row of a repeated group is added when the id names it."""
-        while field_id not in self.fields:
-            for path, rows in self.rows.items():
-                full = 0 <= rows.maximum <= rows.count
-                if field_id.startswith(f"{path}[{rows.count}]/") and rows.count and not full:
-                    etree.SubElement(rows.parent.element(), rows.name)
-                    break
-            else:
+        """The field; a row the form does not have yet is added when the id names it."""
+        while (found := self.fields.get(field_id)) is None or found.new_row is not None:
+            row = found.new_row if found is not None else self._next_row(field_id)
+            if row is None:
                 raise KeyError(field_id)
+            row.add(self._state is not None)
             self._merge()
-        return self.fields[field_id]
+        return found
 
-    def datasets(self) -> bytes:
-        """The data packet as it is written into the file."""
-        data: bytes = etree.tostring(self._datasets, encoding="utf-8")
-        return data
+    def _next_row(self, field_id: str) -> _Row | None:
+        for row in self.rows:
+            if any(f"{field_id}/".startswith(f"{start}/") for start in row.ids()):
+                return row
+        return None
+
+    def packets(self) -> dict[str, bytes]:
+        """The packets that change, as they are written into the file."""
+        datasets = _serialized(self._datasets)
+        if self._state is None:
+            return {"datasets": datasets}
+        self._state.set("checksum", self._checksum(datasets))
+        return {"datasets": datasets, "form": _serialized(self._state)}
 
 
 @dataclass(frozen=True)
@@ -324,17 +499,18 @@ class _Flags:
 
     read_only: bool = False
     hidden: bool = False
-    new_row: bool = False
+    new_row: _Row | None = None
 
-    def inside(self, element: Any) -> _Flags:
+    def inside(self, element: Any, saved: Any, new_row: _Row | None = None) -> _Flags:
+        """``saved`` is what the state lists of the element; it goes before the template."""
+        state = {} if saved is None else saved.attrib
+        access = state.get("access") or element.get("access", "open")
+        presence = state.get("presence") or element.get("presence", "visible")
         return _Flags(
-            self.read_only or element.get("access", "open") != "open",
-            self.hidden or element.get("presence", "visible") != "visible",
-            self.new_row,
+            self.read_only or access != "open",
+            self.hidden or presence != "visible",
+            self.new_row or new_row,
         )
-
-    def of_new_row(self) -> _Flags:
-        return _Flags(self.read_only, self.hidden, True)
 
 
 # --- the file ----------------------------------------------------------------------------------
@@ -373,14 +549,14 @@ def write_form(file: str | Path, form: XfaForm, output: str | Path) -> None:
     try:
         with open(file, "rb") as source:
             writer = IncrementalPdfFileWriter(source, strict=False)
-            _put_data(writer, form.datasets())
+            _put_packets(writer, form.packets())
             with open(output, "wb") as target:
                 writer.write(target)
     except PdfError as exc:
         raise XfaError(f"the PDF cannot be updated: {exc}") from exc
 
 
-def _put_data(writer: Any, datasets: bytes) -> None:
+def _put_packets(writer: Any, packets: dict[str, bytes]) -> None:
     if writer.prev.encrypted:
         encryption = writer.prev.trailer["/Encrypt"].get_object()
         if not int(encryption.get("/P", 0)) & _FILL_PERMISSIONS:
@@ -390,10 +566,70 @@ def _put_data(writer: Any, datasets: bytes) -> None:
     names = [str(xfa[index]) for index in range(0, len(xfa), 2)]  # iterating decrypts nothing
     if "datasets" not in names:
         raise XfaError("the form has no data packet to fill")
-    packet = xfa.raw_get(2 * names.index("datasets") + 1)
-    stream = packet.get_object()
-    stream._data, stream._encoded_data = datasets, None
-    writer.mark_update(packet.reference)
+    for name, content in packets.items():
+        packet = xfa.raw_get(2 * names.index(name) + 1)
+        stream = packet.get_object()
+        stream._data, stream._encoded_data = content, None
+        writer.mark_update(packet.reference)
+
+
+# --- the packets as text -----------------------------------------------------------------------
+
+_ATTRIBUTE = re.compile(r"([^\s=]+)\s*=\s*(\"[^\"]*\"|'[^']*')")
+_BLANK = "".join(map(chr, range(33)))
+
+
+def _canonical(packet: bytes) -> bytes:
+    """The text of a packet Adobe Reader takes its checksum of.
+
+    The packet as it is, with one space before an attribute and none elsewhere in a tag, double
+    quotes, an end tag for every element, and no blanks before a start tag.
+    """
+    tokens: list[str] = []
+    parser = expat.ParserCreate()
+    parser.DefaultHandler = tokens.append  # with no other handler: every token as it is written
+    parser.Parse(packet, True)
+
+    out: list[str] = []
+    text, depth, cdata = "", 0, False
+    for token in tokens:
+        if cdata or token == "<![CDATA[":
+            text += token
+            cdata = token != "]]>"
+        elif not token.startswith("<"):
+            text += _unquoted(token) if depth else ""
+        elif token.startswith("<!--"):
+            out += [text, token]
+            text = ""
+        elif token.startswith("</"):
+            out += [text, token[:-1].rstrip(), ">"]
+            text = ""
+            depth -= 1
+        else:
+            out.append(text if text.strip(_BLANK) else "")
+            text = ""
+            if token.startswith("<?"):
+                out.append(re.sub(r"\s+", " ", token, count=1))
+                continue
+            tag, *attributes = token.rstrip("/>").split(maxsplit=1)
+            out.append(tag)
+            for name, value in _ATTRIBUTE.findall("".join(attributes)):
+                out += [" ", name, '="', _unquoted(value[1:-1]), '"']
+            if token.endswith("/>"):
+                out += ["></", tag[1:], ">"]
+            else:
+                out.append(">")
+                depth += 1
+    return "".join(out).encode()
+
+
+def _unquoted(text: str) -> str:
+    return text.replace("&quot;", '"').replace("&apos;", "'")
+
+
+def _serialized(packet: Any) -> bytes:
+    text: bytes = etree.tostring(packet, encoding="utf-8")
+    return text.replace(b"&#13;", b"&#xD;")  # as Adobe writes a line break
 
 
 # --- the template ------------------------------------------------------------------------------
@@ -428,6 +664,46 @@ def _occurs(element: Any) -> tuple[int, int]:
         return 1, 1
     minimum = int(occur.get("min", "1"))
     return minimum, int(occur.get("max", str(max(minimum, 1))))
+
+
+def _next(elements: Iterator[Any], kinds: set[str], name: str) -> Any:
+    return next((e for e in elements if _tag(e) in kinds and e.get("name", "") == name), None)
+
+
+def _insert(parent: Any, name: str, at: int, group: bool) -> Any:
+    """A new data element, with ``at`` of its name before it: their order alone tells them apart."""
+    same = [e for e in parent if _tag(e) == name]
+    while True:
+        new = etree.SubElement(parent, name)
+        if group:  # an empty element counts as a value otherwise
+            new.set(f"{{{_XFA_DATA}}}dataNode", "dataGroup")
+        if len(same) >= at:
+            break
+        same.append(new)
+    if at < len(same):
+        same[at].addprevious(new)
+    return new
+
+
+def _is_bound(element: Any) -> bool:
+    """Whether a subform has a data element of its own; what is not is transparent."""
+    named = _tag(element) == "subform" and element.get("name")
+    return bool(named) and _match(element) != "none"
+
+
+def _bound_in(container: Any) -> Iterator[Any]:
+    """What takes a data element of its own in one row of a transparent part."""
+    for element in container:
+        kind = _tag(element)
+        if kind == "field" or (kind == "exclGroup" and element.get("name")):
+            taken = kind == "exclGroup" or _widget(element) in _TYPES
+            if taken and element.get("name") and _match(element) not in {"none", "global"}:
+                yield element
+        elif _is_bound(element):
+            if _occurs(element)[0]:
+                yield element
+        elif kind in _REPEATING | {"area", "exclGroup"}:
+            yield from _bound_in(element)
 
 
 def _widget(element: Any) -> str:
@@ -552,7 +828,7 @@ def _default(element: Any) -> str | None:
 
 
 def _text(node: Any) -> str | None:
-    text = "".join(node.itertext())
+    text = re.sub("\r\n?", "\n", "".join(node.itertext()))
     return text if text.strip() else None
 
 
@@ -593,7 +869,7 @@ def _stored(found: XfaField, value: object) -> str:
         raise NotAllowed("text without control characters")
     if found.max_chars is not None and len(text) > found.max_chars:
         raise NotAllowed(f"at most {found.max_chars} characters")
-    return text
+    return re.sub("\r?\n", "\r", text)  # as Adobe Reader stores a line break
 
 
 _EXPECTED = {
