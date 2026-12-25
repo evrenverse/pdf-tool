@@ -59,21 +59,21 @@ def _run_fill_validation(current: str, fill_values: dict) -> None:
 
     Raises typer.Exit(1) on unknown fields or invalid checkbox/radio values.
     """
-    from pdf_tool.commands.fill import _check_field_values, open_form
+    from pdf_tool.commands.fill import check_field_values, fillable_names, open_form
 
     pdf = open_form(current)
     if not pdf.widgets:
         typer.echo("Error: fill requested but no form fields found", err=True)
         raise typer.Exit(code=1)
 
-    available = set(pdf.widgets.keys())
+    available = fillable_names(pdf, current)
     missing = [name for name in fill_values if name not in available]
     if missing:
         typer.echo(f'Error: unknown field: "{missing[0]}"', err=True)
         typer.echo(f"Available fields: {', '.join(sorted(available))}", err=True)
         raise typer.Exit(code=1)
 
-    invalid = _check_field_values(current, fill_values, missing)
+    invalid = check_field_values(current, fill_values, missing)
     if invalid:
         entry = invalid[0]
         allowed = ", ".join(json.dumps(a, ensure_ascii=False) for a in entry["allowed"])
@@ -172,13 +172,11 @@ def batch(
 
         # Step 1: Fill (same hardening + normalization as the fill command)
         if ops.get("fill"):
-            from pdf_tool.commands.fill import _normalize_field_values, open_form
+            from pdf_tool.commands.fill import fill_form
 
             _run_fill_validation(current, ops["fill"])
-            pdf = open_form(current)
-            pdf.fill(_normalize_field_values(current, ops["fill"]))
             next_path = str(Path(tmpdir) / "after_fill.pdf")
-            pdf.write(next_path)
+            fill_form(current, ops["fill"], next_path)
             current = next_path
             op_count += 1
             summary.append(f"Filled: {len(ops['fill'])} form fields")

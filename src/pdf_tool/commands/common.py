@@ -1,7 +1,7 @@
 """Shared helpers for pdf-tool commands.
 
 - :func:`atomic_output` — crash-safe file writes (temp + os.replace)
-- :func:`ensure_not_encrypted` — clean error for encrypted PDFs
+- :func:`ensure_no_password` — clean error for a PDF that asks for a password
 - :func:`ensure_page_content` — clean error for forms that have no pages to work on
 - :func:`walk_field_chain` / :func:`resolve_inherited` — cycle-guarded
   AcroForm /Parent tree walks
@@ -108,7 +108,10 @@ def atomic_output(path: str | Path) -> Iterator[Path]:
 
 
 def ensure_page_content(file: Path) -> None:
-    """Exit 1 for a dynamic XFA form: its one page only asks for Adobe Reader."""
+    """Exit 1 for a dynamic XFA form, whose one page only asks for Adobe Reader.
+
+    Exit 1 too for a PDF that asks for a password.
+    """
     from pdf_tool.xfa import load_form
 
     if load_form(file) is not None:
@@ -118,22 +121,25 @@ def ensure_page_content(file: Path) -> None:
             err=True,
         )
         raise typer.Exit(code=1)
+    ensure_no_password(file)
 
 
-def ensure_not_encrypted(file: Path) -> None:
-    """Exit 1 with a clean message if ``file`` is an encrypted PDF.
+def ensure_no_password(file: Path) -> None:
+    """Exit 1 with a clean message if ``file`` opens only with a password.
 
-    Anything that is not positively identified as encrypted passes through —
-    unreadable/corrupt files are left to the command's own error handling.
+    An encrypted PDF with an empty user password is read like any other. What
+    is not positively identified passes through — unreadable/corrupt files are
+    left to the command's own error handling.
     """
     from pypdf import PdfReader
 
     try:
-        encrypted = PdfReader(str(file)).is_encrypted
+        reader = PdfReader(str(file))
+        locked = reader.is_encrypted and not reader.decrypt("")
     except Exception:
         return
-    if encrypted:
-        typer.echo("Error: PDF is encrypted — decryption not supported", err=True)
+    if locked:
+        typer.echo("Error: PDF is encrypted and opens only with a password", err=True)
         raise typer.Exit(code=1)
 
 
