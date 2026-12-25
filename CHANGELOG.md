@@ -5,8 +5,10 @@ Versioning and keeps an [Unreleased] section.
 
 ## [Unreleased]
 
-- Raise the `pypdf` security floor to 6.16.1 and lock 6.16.2 to address
-  CVE-2026-84309, CVE-2026-84310, and CVE-2026-84311.
+- `fill` works with PyPDFForm 7. An install without the lock file took the
+  current release, whose `fill()` no longer knows `flatten`, and every fill
+  ended in an error. The next major version is excluded until it is tested.
+- Raise the `pypdf` security floor to 7.2.0 and renew all locked packages.
 
 ## [0.1.0] - 2026-07-24
 

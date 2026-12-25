@@ -267,7 +267,7 @@ def fill(
 
     # Fill fields — normalize first (same mapping --validate-only accepts):
     # checkbox on/off strings -> bool, radio export values -> int index
-    pdf.fill(_normalize_field_values(str(file), field_values), flatten=flatten)
+    pdf.fill(_normalize_field_values(str(file), field_values), readonly=flatten)
 
     output_path = str(output) if output else str(file)
     with atomic_output(output_path) as tmp:
