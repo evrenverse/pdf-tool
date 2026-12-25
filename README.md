@@ -140,7 +140,9 @@ wait..." in every viewer but Adobe Reader: the form is XML inside the PDF, and
 the page is a placeholder. `info`, `field-info`, `read`, and `fill` work on that
 XML. Field ids are paths (`Bidder/Name`); a value for the next row of a repeated
 group (`Item[1]/Text`) adds the row. `fill` appends the new data to the file, so
-its encryption and the usage rights for Adobe Reader stay as they are.
+its encryption and the usage rights for Adobe Reader stay as they are. So does
+the state Adobe Reader saved with the form: what the author locked or hid, and
+the rows of its tables.
 
 The form's scripts do not run: totals the form calculates and fields it shows on
 demand change when a person opens it in Adobe Reader. `read --image`,

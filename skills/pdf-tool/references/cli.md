@@ -40,7 +40,8 @@ pdf-tool split merged.pdf --pages 0-2,5 --output extract.pdf
 ```
 
 A dynamic XFA form (`info` reports `form_type: "xfa"`) takes the same `fill`.
-Its field ids are paths; the next row of a repeated group is added by naming it:
+Its field ids are paths; the next row of a repeated group is added by naming it,
+as the `[ROWS]` lines of `read` tell:
 
 ```bash
 pdf-tool read xfa.pdf

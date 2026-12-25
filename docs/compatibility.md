@@ -19,5 +19,6 @@ extension are not promised.
 
 Dynamic XFA forms are read and filled in their data, also when they are
 encrypted with an empty user password and permit filling. Their pages are not
-rendered and their scripts do not run. A form with AcroForm fields beside its
+rendered and their scripts do not run. The saved state of such a form is read
+and kept as long as its checksum fits, as in Adobe Reader. A form with AcroForm fields beside its
 XFA is filled in those fields, and the XFA copy is dropped.

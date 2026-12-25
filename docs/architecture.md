@@ -20,8 +20,8 @@ same-directory temporary file -> reopen/check -> fsync -> atomic replace
 
 `src/pdf_tool/cli.py` registers commands. `commands/common.py` owns shared file,
 size, atomic-write, and parser guards. Individual command modules keep their
-input and output contracts local. `xfa.py` merges the template and data packets
-of a dynamic XFA form; the form commands ask it first. Bundled schemas live in
+input and output contracts local. `xfa.py` merges the template, data, and
+saved state of a dynamic XFA form; the form commands ask it first. Bundled schemas live in
 `src/pdf_tool/schemas`. `evals` invokes the real CLI through synthetic
 locate-edit-verify and form workflows.
 
