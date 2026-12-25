@@ -3,7 +3,7 @@
 import json
 
 import pytest
-from pypdf import PdfWriter
+from pypdf import PdfReader, PdfWriter
 from pypdf.generic import ArrayObject, DictionaryObject, NameObject, TextStringObject
 from typer.testing import CliRunner
 
@@ -328,3 +328,29 @@ def test_a_nested_field_is_filled_by_the_name_field_info_gives(nested_form_pdf, 
     assert result.exit_code == 0, result.output
     filled = {f["field_id"]: f["value"] for f in _extract_form_field_values(out, True)}
     assert filled == {"Bidder.Name": None, "Lender.Name": "Example LLC"}
+
+
+@pytest.mark.parametrize("command", ["fill", "batch"])
+def test_filled_text_is_drawn_and_old_xfa_data_goes(nested_form_pdf, tmp_path, command):
+    """Forms made with Adobe LiveCycle carry their data twice. Adobe Reader shows the XFA half,
+    which a filled field does not change: the reader would see an empty form."""
+    writer = PdfWriter(clone_from=nested_form_pdf)
+    writer.root_object["/AcroForm"][NameObject("/XFA")] = ArrayObject()
+    writer.write(nested_form_pdf)
+    out = tmp_path / "filled.pdf"
+    values = {"Lender.Name": "Example LLC"}
+    sent = json.dumps(values if command == "fill" else {"fill": values})
+
+    result = runner.invoke(
+        app, [command, str(nested_form_pdf), "-", "--output", str(out)], input=sent
+    )
+
+    assert result.exit_code == 0, result.output
+    reader = PdfReader(out)
+    assert "/XFA" not in reader.trailer["/Root"]["/AcroForm"]
+    lender = next(
+        field
+        for widget in reader.pages[0]["/Annots"]
+        if (field := widget.get_object())["/Parent"]["/T"] == "Lender"
+    )
+    assert b"Example LLC" in lender["/AP"]["/N"].get_data()

@@ -5,6 +5,9 @@ Versioning and keeps an [Unreleased] section.
 
 ## [Unreleased]
 
+- `fill` and `batch` draw the filled values into the file instead of leaving
+  that to the viewer, and drop the XFA copy of a form made with Adobe
+  LiveCycle: Adobe Reader showed its old, empty data.
 - `fill` and `batch` take a nested field under the name `field-info` reports
   (`Bidder.Name`). They knew it by its last part only (`Name`), so the reported
   name was refused, and two fields with one last part could not be told apart.

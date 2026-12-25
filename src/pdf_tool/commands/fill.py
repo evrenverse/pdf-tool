@@ -20,8 +20,13 @@ from pdf_tool.commands.validation import check_bounding_boxes
 
 
 def open_form(file_path: str) -> PdfWrapper:
-    """The form with every field under the name ``field-info`` reports, its parents included."""
-    return PdfWrapper(file_path, use_full_widget_name=True)
+    """The form with every field under the name ``field-info`` reports, its parents included.
+
+    ``generate_appearance_streams`` draws the filled values into the file. Without it they show
+    only in a viewer that draws them itself, and a form that carries XFA data beside its fields
+    keeps the old data, which Adobe Reader shows instead.
+    """
+    return PdfWrapper(file_path, use_full_widget_name=True, generate_appearance_streams=True)
 
 
 def _normalize_field_value(field: dict, value: object) -> object:
