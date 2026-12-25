@@ -58,11 +58,9 @@ def _run_fill_validation(current: str, fill_values: dict) -> None:
 
     Raises typer.Exit(1) on unknown fields or invalid checkbox/radio values.
     """
-    from PyPDFForm import PdfWrapper
+    from pdf_tool.commands.fill import _check_field_values, open_form
 
-    from pdf_tool.commands.fill import _check_field_values
-
-    pdf = PdfWrapper(current)
+    pdf = open_form(current)
     if not pdf.widgets:
         typer.echo("Error: fill requested but no form fields found", err=True)
         raise typer.Exit(code=1)
@@ -172,12 +170,10 @@ def batch(
 
         # Step 1: Fill (same hardening + normalization as the fill command)
         if ops.get("fill"):
-            from PyPDFForm import PdfWrapper
-
-            from pdf_tool.commands.fill import _normalize_field_values
+            from pdf_tool.commands.fill import _normalize_field_values, open_form
 
             _run_fill_validation(current, ops["fill"])
-            pdf = PdfWrapper(current)
+            pdf = open_form(current)
             pdf.fill(_normalize_field_values(current, ops["fill"]))
             next_path = str(Path(tmpdir) / "after_fill.pdf")
             pdf.write(next_path)

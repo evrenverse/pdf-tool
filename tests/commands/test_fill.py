@@ -3,9 +3,13 @@
 import json
 
 import pytest
+from pypdf import PdfWriter
+from pypdf.generic import ArrayObject, DictionaryObject, NameObject, TextStringObject
 from typer.testing import CliRunner
 
 from pdf_tool.cli import app
+from pdf_tool.commands.field_info import extract_field_info
+from pdf_tool.commands.read import _extract_form_field_values
 
 runner = CliRunner()
 
@@ -287,3 +291,40 @@ def test_validate_only_radio_uses_unified_vocabulary(radio_form_pdf):
         app, ["fill", str(radio_form_pdf), "-", "--validate-only"], input=changes
     )
     assert result.exit_code == 0
+
+
+@pytest.fixture
+def nested_form_pdf(acroform_pdf, tmp_path):
+    """Two fields called "Name", told apart by the parent they hang on (Adobe LiveCycle)."""
+    writer = PdfWriter(clone_from=acroform_pdf)
+    page, form = writer.pages[0], writer.root_object["/AcroForm"]
+    form[NameObject("/Fields")] = ArrayObject()
+    for widget, parent in zip(page["/Annots"], ("Bidder", "Lender"), strict=True):
+        field = widget.get_object()
+        field.update(
+            {NameObject("/FT"): NameObject("/Tx"), NameObject("/T"): TextStringObject("Name")}
+        )
+        for key in ("/AS", "/V"):
+            field.pop(key, None)
+        group = DictionaryObject({NameObject("/T"): TextStringObject(parent)})
+        group[NameObject("/Kids")] = ArrayObject([widget])
+        field[NameObject("/Parent")] = writer._add_object(group)
+        form["/Fields"].append(field[NameObject("/Parent")].indirect_reference)
+    path = tmp_path / "nested.pdf"
+    writer.write(path)
+    return path
+
+
+@pytest.mark.parametrize("command", ["fill", "batch"])
+def test_a_nested_field_is_filled_by_the_name_field_info_gives(nested_form_pdf, tmp_path, command):
+    ids = [field["field_id"] for field in extract_field_info(str(nested_form_pdf))]
+    assert sorted(ids) == ["Bidder.Name", "Lender.Name"]
+    out = str(tmp_path / "filled.pdf")
+    values = {"Lender.Name": "Example LLC"}
+    sent = json.dumps(values if command == "fill" else {"fill": values})
+
+    result = runner.invoke(app, [command, str(nested_form_pdf), "-", "--output", out], input=sent)
+
+    assert result.exit_code == 0, result.output
+    filled = {f["field_id"]: f["value"] for f in _extract_form_field_values(out, True)}
+    assert filled == {"Bidder.Name": None, "Lender.Name": "Example LLC"}

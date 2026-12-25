@@ -5,6 +5,9 @@ Versioning and keeps an [Unreleased] section.
 
 ## [Unreleased]
 
+- `fill` and `batch` take a nested field under the name `field-info` reports
+  (`Bidder.Name`). They knew it by its last part only (`Name`), so the reported
+  name was refused, and two fields with one last part could not be told apart.
 - `fill` works with PyPDFForm 7. An install without the lock file took the
   current release, whose `fill()` no longer knows `flatten`, and every fill
   ended in an error. The next major version is excluded until it is tested.
