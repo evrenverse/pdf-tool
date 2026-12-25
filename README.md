@@ -125,7 +125,7 @@ Commands:
 | `batch` | Apply fill, overlay, and signature operations transactionally |
 | `merge` | Merge PDFs |
 | `split` | Split or extract page selections |
-| `create` | Create a PDF from a Markdown subset |
+| `create` | Create a PDF with numbered pages from Markdown |
 | `capabilities` | Print the versioned agent contract |
 | `doctor` | Check runtime and optional dependencies |
 | `schema` | List or print bundled JSON Schemas |
@@ -189,10 +189,12 @@ Pages are zero-indexed. Coordinates use a top-left origin by default. Add
 `pdf_width` and `pdf_height` for bottom-left PDF coordinates. Rotated pages
 produce a warning because viewer and media-box coordinates differ.
 
-Standard overlay fonts are WinAnsi-limited. `create` embeds DejaVu Sans when
-available and otherwise ReportLab's bundled Bitstream Vera. Neither option
-covers every Unicode script; use `PDF_TOOL_FONT_DIR` to select a complete
-DejaVu family.
+Overlay text uses the standard PDF fonts. They lack letters outside WinAnsi, such
+as "ğ" or "ł"; text with one of those is written in an embedded font, as is every
+document of `create`: the first of Liberation Sans, DejaVu Sans, and ReportLab's
+Bitstream Vera that has all its letters. `PDF_TOOL_FONT_DIR` names a directory
+with the font files if they are not installed. A letter none of them has is named
+in a warning.
 
 ## Safe automation contract
 

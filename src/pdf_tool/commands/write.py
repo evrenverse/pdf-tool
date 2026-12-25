@@ -19,6 +19,7 @@ from pdf_tool.commands.common import (
     ensure_page_content,
     read_utf8,
 )
+from pdf_tool.fonts import embedded_font
 
 
 def _detect_and_transform_overlays(
@@ -150,32 +151,30 @@ def _get_page_dimensions(file_path: str) -> tuple[dict[int, float], dict[int, fl
     return heights, widths
 
 
-def _warn_on_unrepresentable_glyphs(overlays: list[dict]) -> None:
-    """Warn when overlay text contains glyphs the standard fonts cannot encode.
+def _font_for(font: str, text: str) -> str:
+    """``font``, or an embedded one where the standard fonts lack a letter of ``text``.
 
-    Standard PDF fonts (Helvetica & friends) are WinAnsi/cp1252-only; CJK and
-    other non-Latin glyphs are silently dropped or garbled by reportlab.
+    They know cp1252 only and print a box for any other letter, as in many names.
     """
-    dropped: set[str] = set()
-    for item in overlays:
-        for ch in str(item.get("text", "")):
-            try:
-                ch.encode("cp1252")
-            except UnicodeEncodeError:
-                dropped.add(ch)
-    if dropped:
-        sample = "".join(sorted(dropped)[:10])
+    try:
+        text.encode("cp1252")
+        return font
+    except UnicodeEncodeError:
+        family, missing = embedded_font(text)
+    if missing:
         typer.echo(
-            f"Warning: {len(dropped)} character(s) not representable in WinAnsi "
-            f"(standard PDF fonts) will be dropped or garbled: {sample} — "
-            "use Latin-1 text, or build a Unicode page via 'pdf-tool create' and merge",
+            f"Warning: no installed font has {''.join(sorted(missing)[:20])} — not printed",
             err=True,
         )
+    bold = "Bold" in font
+    slanted = "Oblique" in font or "Italic" in font
+    return family + {(0, 0): "", (1, 0): "-Bold", (0, 1): "-Italic"}.get(
+        (bold, slanted), "-BoldItalic"
+    )
 
 
 def _apply_overlays(input_path: str, overlays: list[dict], output_path: str) -> None:
     """Apply text overlays to a PDF using reportlab + pypdf."""
-    _warn_on_unrepresentable_glyphs(overlays)
     reader = PdfReader(input_path)
     # Merge into writer-owned page clones. Mutating reader-owned pages causes
     # pypdf to use a deprecated content-replacement path and can lose linked
@@ -197,7 +196,7 @@ def _apply_overlays(input_path: str, overlays: list[dict], output_path: str) -> 
             c = canvas.Canvas(packet, pagesize=(page_width, page_height))
 
             for item in by_page[page_num]:
-                font = item.get("font", "Helvetica")
+                font = _font_for(item.get("font", "Helvetica"), item["text"])
                 font_size = item.get("font_size", 11)
                 c.setFont(font, font_size)
                 # Convert top-left origin to bottom-left origin
