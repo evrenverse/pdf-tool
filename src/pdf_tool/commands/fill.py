@@ -3,14 +3,17 @@
 import json
 import re
 import sys
-from collections.abc import Iterable, Iterator
+from collections.abc import Collection, Iterable, Iterator
 from io import BytesIO
 from pathlib import Path
-from typing import Any, NoReturn
+from typing import Any, NoReturn, cast
 
 import typer
-from pypdf import PdfReader, PdfWriter
-from pypdf.generic import NameObject
+from pypdf import PageObject, PdfReader, PdfWriter
+from pypdf.generic import DictionaryObject, NameObject, NumberObject, TextStringObject
+
+# Not public, but the public call also fills every field whose last name part is the same.
+from pypdf.generic._appearance_stream import TextStreamAppearance
 from PyPDFForm import PdfWrapper
 
 from pdf_tool.commands.common import (
@@ -23,18 +26,22 @@ from pdf_tool.commands.common import (
     walk_field_chain,
 )
 from pdf_tool.commands.field_info import (
+    HIDDEN_BITS,
     _classify_field,
     _get_fully_qualified_name,
     _on_state,
+    choice_label,
     extract_field_info,
 )
 from pdf_tool.commands.validation import check_bounding_boxes
+from pdf_tool.fonts import embedded_font, font_file
 from pdf_tool.xfa import NotAllowed, XfaError, XfaForm, load_form, write_form
 
 _BUTTONS = {"checkbox", "radio"}
+_EMPTY = {"", "None", "False", "Off", "/Off"}
 
 
-def open_form(file: str) -> PdfWrapper:
+def open_form(file: str | BytesIO) -> PdfWrapper:
     """The form with every field under the name ``field-info`` reports, its parents included.
 
     ``generate_appearance_streams`` draws the filled values into the file. Without it they show
@@ -58,11 +65,87 @@ def fill_form(file: str, field_values: dict, target: str, readonly: bool = False
             others[name] = field["choice_options"].index(value)
         else:
             others[name] = value
-    pdf = open_form(file)
-    pdf.fill(others, readonly=readonly)
+    filled = _fill_text(file, others, readonly)
+    undrawn = {_get_fully_qualified_name(w) for _, w in _undrawn_widgets(PdfReader(filled))}
+    # Plain letters are in every font; for others the form's font may be the reason.
+    if foreign := [name for name in others if name in undrawn and not str(others[name]).isascii()]:
+        filled = _fill_text(file, others, readonly, foreign)
+    writer = PdfWriter(clone_from=filled)
+    _show_fields(writer, field_values)
+    _draw_values(writer)
+    _press_buttons(writer, _pressed(file) | states)
+    writer.write(target)
+
+
+def _fill_text(
+    file: str, values: dict[str, object], readonly: bool, in_own_font: Collection[str] = ()
+) -> BytesIO:
+    source: str | BytesIO = file
+    if in_own_font:
+        # A field takes another font only where it or the form names one.
+        writer = PdfWriter(clone_from=file)
+        form = cast(DictionaryObject, writer.root_object["/AcroForm"].get_object())
+        form.setdefault(NameObject("/DA"), TextStringObject("/Helv 0 Tf 0 g"))
+        source = BytesIO()
+        writer.write(source)
+        source.seek(0)
+    pdf = open_form(source)
+    if in_own_font:
+        font, _ = embedded_font("".join(str(values[name]) for name in in_own_font))
+        pdf.register_font(font, font_file(font))
+        for name in in_own_font:
+            pdf.widgets[name].font = font
+    pdf.fill(values, readonly=readonly)
     filled = BytesIO()
     pdf.write(filled)
-    _press_buttons(PdfWriter(clone_from=filled), _pressed(file) | states, target)
+    return filled
+
+
+def _undrawn_widgets(pdf: PdfReader | PdfWriter) -> Iterator[tuple[PageObject, Any]]:
+    """Every widget of a text or choice field that has a value but shows none."""
+    for page in pdf.pages:
+        for reference in page.get("/Annots") or []:
+            widget = reference.get_object()
+            if (
+                widget.get("/Subtype") == "/Widget"
+                and resolve_inherited(widget, "/FT") in ("/Tx", "/Ch")
+                and resolve_inherited(widget, "/V") not in (None, "")
+                and "/N" not in (widget.get("/AP") or {})
+            ):
+                yield page, widget
+
+
+def _show_fields(writer: PdfWriter, values: dict) -> None:
+    """Take a field that got a value out of hiding.
+
+    A script of the form does that once a box is ticked or a sum is not zero; none runs here.
+    """
+    for page in writer.pages:
+        for reference in page.get("/Annots") or []:
+            widget = reference.get_object()
+            flags = int(widget.get("/F", 0))
+            value = values.get(_get_fully_qualified_name(widget))
+            if flags & HIDDEN_BITS and str(value) not in _EMPTY:
+                widget[NameObject("/F")] = NumberObject(flags & ~HIDDEN_BITS)
+
+
+def _draw_values(writer: PdfWriter) -> None:
+    """Draw the values PyPDFForm leaves to the viewer: aligned ones, and digits in cells.
+
+    It also takes back the form's request to do so, and Adobe Reader shows an empty field then.
+    """
+    form = cast(DictionaryObject, writer.root_object["/AcroForm"].get_object())
+    for page, widget in _undrawn_widgets(writer):
+        field = widget if widget.get("/T") else widget["/Parent"].get_object()
+        if _classify_field(widget) == "choice":
+            # pypdf draws the exported value, and stops at a list that has labels.
+            label = choice_label(widget, str(resolve_inherited(widget, "/V")))
+            field = DictionaryObject(field)
+            field[NameObject("/FT")] = NameObject("/Tx")
+            field[NameObject("/Ff")] = NumberObject(0)
+            field[NameObject("/V")] = TextStringObject(label)
+        look = TextStreamAppearance.from_text_annotation(writer, page, False, form, field, widget)
+        widget[NameObject("/AP")] = DictionaryObject({NameObject("/N"): writer._add_object(look)})
 
 
 def _button_state(field: dict, value: object) -> str | None:
@@ -105,8 +188,8 @@ def _pressed(file: str) -> dict[str, str]:
     return {name: str(state).lstrip("/") for name, state in states.items() if state is not None}
 
 
-def _press_buttons(writer: PdfWriter, states: dict[str, str], target: str) -> None:
-    """Set check boxes and radio groups by the name of their state, and write the file.
+def _press_buttons(writer: PdfWriter, states: dict[str, str]) -> None:
+    """Set check boxes and radio groups by the name of their state.
 
     PyPDFForm takes an option by its place on the page, which is not its place in the field: it
     ticked another one than ``field-info`` had listed there. It also takes a check box printed
@@ -118,7 +201,6 @@ def _press_buttons(writer: PdfWriter, states: dict[str, str], target: str) -> No
             field[NameObject("/V")] = NameObject(f"/{state}")
             shown = state if _on_state(widget) in (state, None) else "Off"
             widget[NameObject("/AS")] = NameObject(f"/{shown}")
-    writer.write(target)
 
 
 def fillable_names(pdf: PdfWrapper, file_path: str) -> set[str]:

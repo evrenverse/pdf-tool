@@ -19,6 +19,8 @@ from pdf_tool.commands.common import (
 from pdf_tool.xfa import load_form
 
 _READ_ONLY_FLAG_BIT = 1
+# /F of a widget: Hidden and NoView
+HIDDEN_BITS = 1 << 1 | 1 << 5
 # Bit 15 (0-indexed: bit 16 in 1-indexed) of /Ff flags indicates radio button
 _RADIO_FLAG_BIT = 1 << 15
 # Bit 16 (0-indexed: bit 17 in 1-indexed) of /Ff flags indicates pushbutton
@@ -133,6 +135,12 @@ def _extract_choice_options(annot: dict) -> list[str]:
     return options
 
 
+def choice_label(annot: dict, value: str) -> str:
+    """The option of a list field as the form shows it, for the value it exports."""
+    pairs = [o for o in resolve_inherited(annot, "/Opt") or [] if isinstance(o, list) and o]
+    return {str(pair[0]).strip(): str(pair[-1]).strip() for pair in pairs}.get(value.strip(), value)
+
+
 def extract_field_info(file_path: str) -> list[dict]:
     """Extract structured form field information from a PDF.
 
@@ -153,6 +161,7 @@ def extract_field_info(file_path: str) -> list[dict]:
         - radio: radio_options (list of {value, rect}, and label when the form has one)
         - choice: choice_options (list of strings)
         - read_only: True for a field the author locked
+        - hidden: True for a field no viewer shows yet
     """
     reader = PdfReader(file_path)
     fields: list[dict] = []
@@ -199,6 +208,8 @@ def extract_field_info(file_path: str) -> list[dict]:
                 entry["choice_options"] = _extract_choice_options(annot)
             if _get_field_flags(annot) & _READ_ONLY_FLAG_BIT:
                 entry["read_only"] = True
+            if int(annot.get("/F", 0)) & HIDDEN_BITS:
+                entry["hidden"] = True
 
             fields.append(entry)
 
@@ -274,5 +285,6 @@ def field_info(
         elif f["type"] == "choice":
             extra = f" options: [{', '.join(f['choice_options'])}]"
         extra += " read-only" if f.get("read_only") else ""
+        extra += " hidden" if f.get("hidden") else ""
         rect = ", ".join(str(round(v, 1)) for v in f["rect"])
         typer.echo(f'[{f["type"]:<11}] "{f["field_id"]}" (page {f["page"]}) rect=[{rect}]{extra}')

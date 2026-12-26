@@ -29,6 +29,13 @@ Versioning and keeps an [Unreleased] section.
   checkboxes that share one field name are one radio group, as viewers treat
   them. A checkbox printed twice keeps both boxes in step, and one inside a
   nested field is found.
+- `fill` and `batch` draw every value. One set to the right or centred, as prices
+  often are, one written in cells, and one with letters the form's font lacks
+  ("ğ", "ł") was stored but not drawn, so a viewer could show an empty field, or
+  the name without that letter. Such a text now stands in an embedded font.
+- `fill` and `batch` show a hidden field that gets a value, as the form's own
+  script does once a box is ticked or a sum is not zero. `field-info` marks it
+  with `hidden`.
 - `fill` refuses a value a checkbox or radio group does not know. Only
   `--validate-only` did.
 - `field-info` shows the label of a radio option and marks read-only fields;
