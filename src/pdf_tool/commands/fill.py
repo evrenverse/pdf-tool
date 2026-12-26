@@ -105,7 +105,8 @@ def _button_state(field: dict, value: object) -> str | None:
     """The state a check box or radio group takes for ``value``; None when it knows no such value.
 
     A check box takes true, false or the name of its state, a radio group the value or label of
-    an option or its index in ``radio_options``.
+    an option. A number is the option called so; where none is called by a number, it is the index
+    in ``radio_options``.
     """
     if field["type"] == "checkbox":
         on, off = field["checked_value"], field["unchecked_value"]
@@ -114,12 +115,19 @@ def _button_state(field: dict, value: object) -> str | None:
         return value if isinstance(value, str) and value in (on, off) else None
     options = field["radio_options"]
     if isinstance(value, int) and not isinstance(value, bool):
-        return options[value]["value"] if 0 <= value < len(options) else None
+        if _by_index(options):
+            return options[value]["value"] if 0 <= value < len(options) else None
+        value = str(value)
     for key in ("value", "label"):
         for option in options:
             if isinstance(value, str) and value and option.get(key) == value:
                 return option["value"]
     return None
+
+
+def _by_index(options: list[dict]) -> bool:
+    """Whether a number can only be an index: no option has one as its value or label."""
+    return not any((o.get(key) or "").isdecimal() for o in options for key in ("value", "label"))
 
 
 def _button_widgets(pages: Iterable[Any]) -> Iterator[tuple[str, Any, Any]]:
@@ -184,8 +192,10 @@ def check_field_values(file_path: str, field_values: dict, missing: list[str]) -
             if field["type"] == "checkbox":
                 allowed = [True, False, field["checked_value"], field["unchecked_value"]]
             else:
-                options = [option["value"] for option in field["radio_options"]]
-                allowed = [*options, *range(len(options))]
+                options = field["radio_options"]
+                allowed = [option["value"] for option in options]
+                if _by_index(options):
+                    allowed += range(len(options))
             invalid.append({"field": name, "value": value, "allowed": allowed})
     return invalid
 

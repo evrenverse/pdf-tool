@@ -29,6 +29,9 @@ Versioning and keeps an [Unreleased] section.
   checkboxes that share one field name are one radio group, as viewers treat
   them. A checkbox printed twice keeps both boxes in step, and one inside a
   nested field is found.
+- `fill` and `batch` tick option "1" of a radio group for the number `1` too. It
+  was taken for the index, so a group with the options 1, 2 and 3 got "2" without
+  a warning. A number is an index only where no option is called by a number.
 - `fill` and `batch` draw every value. One set to the right or centred, as prices
   often are, one written in cells, and one with letters the form's font lacks
   ("ğ", "ł") was stored but not drawn, so a viewer could show an empty field, or

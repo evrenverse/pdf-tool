@@ -40,8 +40,9 @@ pdf-tool split merged.pdf --pages 0-2,5 --output extract.pdf
 ```
 
 A checkbox takes `true`, `false`, or its on/off value. A radio group takes the
-value or label of an option, or its index in `radio_options`; the value is the
-safest. Any other value is refused and nothing is written. `field-info` marks a
+value or label of an option. A number is the option called so (`1` ticks "1"); only
+where no option is called by a number is it the index in `radio_options`. Any other
+value is refused and nothing is written. `field-info` marks a
 field the author locked as read-only. It reports checkboxes that belong together,
 where ticking one clears the others, as one radio group:
 

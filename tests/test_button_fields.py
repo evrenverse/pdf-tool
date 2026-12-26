@@ -137,6 +137,12 @@ def test_the_option_named_is_the_one_ticked(buttons_pdf, answer):
     assert pressed(buttons_pdf)["insolvent"] == ["/no", "/Off", "/no"]
 
 
+@pytest.mark.parametrize("answer", ["1", 1])
+def test_a_number_ticks_the_option_that_is_called_so(buttons_pdf, answer):
+    fill(buttons_pdf, {"part": answer})
+    assert pressed(buttons_pdf)["part"] == ["/1", "/1", "/Off", "/Off"]
+
+
 def test_every_kind_of_button_is_filled(buttons_pdf):
     fill(buttons_pdf, {"season": "all year", "part": "2", "terms": True})
     state = pressed(buttons_pdf)
@@ -148,7 +154,7 @@ def test_every_kind_of_button_is_filled(buttons_pdf):
     fill(buttons_pdf, {"insolvent": "no"})
     assert pressed(buttons_pdf) == state | {"insolvent": ["/no", "/Off", "/no"]}
 
-    fill(buttons_pdf, {"season": "0", "part": 2, "terms": False})
+    fill(buttons_pdf, {"season": "0", "part": "3", "terms": False})
     state = pressed(buttons_pdf)
     assert state["season"] == ["/0", "/0", "/Off"]
     assert state["part"] == ["/3", "/Off", "/Off", "/3"]
@@ -177,13 +183,13 @@ def test_batch_ticks_the_same_option(buttons_pdf):
 
 def test_an_answer_the_form_does_not_know_is_refused(buttons_pdf):
     before = buttons_pdf.read_bytes()
-    values = {"insolvent": "maybe", "part": True, "season": 2, "terms": "yes"}
+    values = {"insolvent": "maybe", "part": 0, "season": 2, "terms": "yes"}
     report = fill(buttons_pdf, values, "--validate-only", code=1)
     allowed = {entry["field"]: entry["allowed"] for entry in report["invalid_value"]}
     assert allowed == {
         "insolvent": ["no", "yes", 0, 1],
-        "part": ["1", "2", "3", 0, 1, 2],
-        "season": ["0", "1", 0, 1],
+        "part": ["1", "2", "3"],
+        "season": ["0", "1"],
         "terms": [True, False, "Ja", "Off"],
     }
     report = fill(buttons_pdf, values, code=1)
