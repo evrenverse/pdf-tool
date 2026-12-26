@@ -5,6 +5,8 @@ Versioning and keeps an [Unreleased] section.
 
 ## [Unreleased]
 
+- A file with harmless flaws no longer prints a line per flaw on stderr with every
+  command ("Ignoring wrong pointing object").
 - `info`, `field-info`, `read`, and `fill` work on dynamic XFA forms, the ones
   that print "Please wait..." outside Adobe Reader. `read` prints the whole form
   with its fields, `fill` changes its data, adds rows of repeated groups, and
