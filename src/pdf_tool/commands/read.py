@@ -16,7 +16,11 @@ from pdf_tool.commands.common import (
     walk_field_chain,
 )
 from pdf_tool.commands.common import resolve_inherited as _resolve_inherited
-from pdf_tool.commands.field_info import _classify_field, _extract_checkbox_values
+from pdf_tool.commands.field_info import (
+    _classify_field,
+    _extract_checkbox_values,
+    choice_label,
+)
 from pdf_tool.xfa import XfaForm, load_form
 
 # ---------------------------------------------------------------------------
@@ -80,9 +84,7 @@ def _extract_form_field_values(file_path: str, include_empty: bool = False) -> l
 
             if val_str is not None and _classify_field(annot) == "choice":
                 # What the form shows and field-info lists, not the value it exports
-                pairs = [o for o in _resolve_inherited(annot, "/Opt") or [] if isinstance(o, list)]
-                labels = {str(pair[0]).strip(): str(pair[-1]).strip() for pair in pairs if pair}
-                val_str = labels.get(val_str, val_str) or None
+                val_str = choice_label(annot, val_str) or None
 
             if val_str is None and not include_empty:
                 continue

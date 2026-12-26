@@ -3,14 +3,14 @@
 import json
 import re
 import sys
-from collections.abc import Iterable, Iterator
+from collections.abc import Collection, Iterable, Iterator
 from io import BytesIO
 from pathlib import Path
-from typing import Any, NoReturn
+from typing import Any, NoReturn, cast
 
 import typer
 from pypdf import PdfReader, PdfWriter
-from pypdf.generic import NameObject
+from pypdf.generic import DictionaryObject, NameObject, TextStringObject
 from PyPDFForm import PdfWrapper
 
 from pdf_tool.commands.common import (
@@ -29,12 +29,14 @@ from pdf_tool.commands.field_info import (
     extract_field_info,
 )
 from pdf_tool.commands.validation import check_bounding_boxes
+from pdf_tool.drawing import cut_off, draw_values, show_fields, undrawn_fields
+from pdf_tool.fonts import embedded_font, font_file
 from pdf_tool.xfa import NotAllowed, XfaError, XfaForm, load_form, write_form
 
 _BUTTONS = {"checkbox", "radio"}
 
 
-def open_form(file: str) -> PdfWrapper:
+def open_form(file: str | BytesIO) -> PdfWrapper:
     """The form with every field under the name ``field-info`` reports, its parents included.
 
     ``generate_appearance_streams`` draws the filled values into the file. Without it they show
@@ -44,8 +46,11 @@ def open_form(file: str) -> PdfWrapper:
     return PdfWrapper(file, use_full_widget_name=True, generate_appearance_streams=True)
 
 
-def fill_form(file: str, field_values: dict, target: str, readonly: bool = False) -> None:
-    """Write ``file`` with ``field_values``, which :func:`check_field_values` found valid."""
+def fill_form(file: str, field_values: dict, target: str, readonly: bool = False) -> list[str]:
+    """Write ``file`` with ``field_values``, which :func:`check_field_values` found valid.
+
+    Returns what a reader of the page would miss.
+    """
     info = {f["field_id"]: f for f in extract_field_info(file)}
     states: dict[str, str] = {}
     others: dict[str, object] = {}
@@ -57,12 +62,43 @@ def fill_form(file: str, field_values: dict, target: str, readonly: bool = False
             # By its place in the list: the label of one option can be the value of another.
             others[name] = field["choice_options"].index(value)
         else:
-            others[name] = value
-    pdf = open_form(file)
-    pdf.fill(others, readonly=readonly)
+            others[name] = str(value) if field["type"] in ("text", "choice") else value
+    filled = _fill_text(file, others, readonly)
+    undrawn = undrawn_fields(PdfReader(filled))
+    # Plain letters are in every font; for others the form's font may be the reason.
+    if foreign := [name for name in others if name in undrawn and not str(others[name]).isascii()]:
+        filled = _fill_text(file, others, readonly, foreign)
+    writer = PdfWriter(clone_from=filled)
+    show_fields(writer, field_values)
+    draw_values(writer)
+    _press_buttons(writer, _pressed(file) | states)
+    writer.write(target)
+    too_long = '"{}" is too long for its field, the end is cut off'
+    return [too_long.format(name) for name in cut_off(writer, others)]
+
+
+def _fill_text(
+    file: str, values: dict[str, object], readonly: bool, in_own_font: Collection[str] = ()
+) -> BytesIO:
+    source: str | BytesIO = file
+    if in_own_font:
+        # A field takes another font only where it or the form names one.
+        writer = PdfWriter(clone_from=file)
+        form = cast(DictionaryObject, writer.root_object["/AcroForm"].get_object())
+        form.setdefault(NameObject("/DA"), TextStringObject("/Helv 0 Tf 0 g"))
+        source = BytesIO()
+        writer.write(source)
+        source.seek(0)
+    pdf = open_form(source)
+    if in_own_font:
+        font, _ = embedded_font("".join(str(values[name]) for name in in_own_font))
+        pdf.register_font(font, font_file(font))
+        for name in in_own_font:
+            pdf.widgets[name].font = font
+    pdf.fill(values, readonly=readonly)
     filled = BytesIO()
     pdf.write(filled)
-    _press_buttons(PdfWriter(clone_from=filled), _pressed(file) | states, target)
+    return filled
 
 
 def _button_state(field: dict, value: object) -> str | None:
@@ -105,8 +141,8 @@ def _pressed(file: str) -> dict[str, str]:
     return {name: str(state).lstrip("/") for name, state in states.items() if state is not None}
 
 
-def _press_buttons(writer: PdfWriter, states: dict[str, str], target: str) -> None:
-    """Set check boxes and radio groups by the name of their state, and write the file.
+def _press_buttons(writer: PdfWriter, states: dict[str, str]) -> None:
+    """Set check boxes and radio groups by the name of their state.
 
     PyPDFForm takes an option by its place on the page, which is not its place in the field: it
     ticked another one than ``field-info`` had listed there. It also takes a check box printed
@@ -118,7 +154,6 @@ def _press_buttons(writer: PdfWriter, states: dict[str, str], target: str) -> No
             field[NameObject("/V")] = NameObject(f"/{state}")
             shown = state if _on_state(widget) in (state, None) else "Off"
             widget[NameObject("/AS")] = NameObject(f"/{shown}")
-    writer.write(target)
 
 
 def fillable_names(pdf: PdfWrapper, file_path: str) -> set[str]:
@@ -127,18 +162,25 @@ def fillable_names(pdf: PdfWrapper, file_path: str) -> set[str]:
 
 
 def check_field_values(file_path: str, field_values: dict, missing: list[str]) -> list[dict]:
-    """The check box and radio values the form does not know, with what it takes instead.
+    """The values the form does not take, with what it takes instead.
 
     Returns a list of ``{"field": ..., "value": ..., "allowed": [...]}`` dicts.
-    Text and choice fields accept any value.
+    A choice field accepts any text.
     """
     info = {f["field_id"]: f for f in extract_field_info(file_path)}
     invalid: list[dict] = []
     for name, value in field_values.items():
         field = info.get(name)
-        if name in missing or field is None or field["type"] not in _BUTTONS:
+        if name in missing or field is None:
             continue
-        if _button_state(field, value) is None:
+        if field["type"] in ("text", "choice"):
+            longest = field.get("max_length")
+            if isinstance(value, bool) or not isinstance(value, (str, int, float)):
+                invalid.append({"field": name, "value": value, "allowed": ["text or a number"]})
+            elif longest is not None and len(str(value)) > longest:
+                limit = f"at most {longest} characters"
+                invalid.append({"field": name, "value": value, "allowed": [limit]})
+        elif field["type"] in _BUTTONS and _button_state(field, value) is None:
             if field["type"] == "checkbox":
                 allowed = [True, False, field["checked_value"], field["unchecked_value"]]
             else:
@@ -425,10 +467,12 @@ def fill(
 
     output_path = str(output) if output else str(file)
     with atomic_output(output_path) as tmp:
-        fill_form(str(file), field_values, str(tmp), readonly=flatten)
+        too_long = fill_form(str(file), field_values, str(tmp), readonly=flatten)
 
     # Output summary
     if output_json:
-        _emit_filled(list(field_values), [], [], warnings)
+        _emit_filled(list(field_values), [], [], warnings + too_long)
     else:
+        for warning in too_long:
+            typer.echo(f"Warning: {warning}", err=True)
         _print_filled(field_values, Path(output_path))

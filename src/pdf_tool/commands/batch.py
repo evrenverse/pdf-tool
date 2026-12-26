@@ -176,7 +176,8 @@ def batch(
 
             _run_fill_validation(current, ops["fill"])
             next_path = str(Path(tmpdir) / "after_fill.pdf")
-            fill_form(current, ops["fill"], next_path)
+            for warning in fill_form(current, ops["fill"], next_path):
+                typer.echo(f"Warning: {warning}", err=True)
             current = next_path
             op_count += 1
             summary.append(f"Filled: {len(ops['fill'])} form fields")

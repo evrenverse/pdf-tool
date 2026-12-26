@@ -44,6 +44,13 @@ def embedded_font(text: str) -> tuple[str, set[str]]:
     return best
 
 
+def font_file(name: str) -> str:
+    """The file of a font :func:`embedded_font` named."""
+    from reportlab.pdfbase import pdfmetrics
+
+    return str(pdfmetrics.getFont(name).face.filename)
+
+
 def _registered() -> Iterator[tuple[str, dict[int, int]]]:
     """Every family that is there, registered, with the characters it knows."""
     from reportlab.lib.fonts import addMapping
