@@ -160,6 +160,7 @@ def extract_field_info(file_path: str) -> list[dict]:
         - checkbox: checked_value, unchecked_value
         - radio: radio_options (list of {value, rect}, and label when the form has one)
         - choice: choice_options (list of strings)
+        - text: max_length, when the form limits it
         - read_only: True for a field the author locked
         - hidden: True for a field no viewer shows yet
     """
@@ -206,6 +207,8 @@ def extract_field_info(file_path: str) -> list[dict]:
                 entry["radio_options"] = _extract_radio_options(annot)
             elif field_type == "choice":
                 entry["choice_options"] = _extract_choice_options(annot)
+            elif field_type == "text" and (longest := resolve_inherited(annot, "/MaxLen")):
+                entry["max_length"] = int(longest)
             if _get_field_flags(annot) & _READ_ONLY_FLAG_BIT:
                 entry["read_only"] = True
             if int(annot.get("/F", 0)) & HIDDEN_BITS:
@@ -284,6 +287,8 @@ def field_info(
             extra = f" options: [{options}]"
         elif f["type"] == "choice":
             extra = f" options: [{', '.join(f['choice_options'])}]"
+        elif "max_length" in f:
+            extra = f" max {f['max_length']} characters"
         extra += " read-only" if f.get("read_only") else ""
         extra += " hidden" if f.get("hidden") else ""
         rect = ", ".join(str(round(v, 1)) for v in f["rect"])

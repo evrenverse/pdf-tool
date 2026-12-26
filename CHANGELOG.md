@@ -33,6 +33,11 @@ Versioning and keeps an [Unreleased] section.
   often are, one written in cells, and one with letters the form's font lacks
   ("ğ", "ł") was stored but not drawn, so a viewer could show an empty field, or
   the name without that letter. Such a text now stands in an embedded font.
+- `fill` and `batch` warn when a text is too long for its field, so its end is cut
+  off on the page.
+- `fill` and `batch` refuse a text longer than the form allows and say how long it
+  may be; it ended in a traceback, and `--validate-only` had called it valid.
+  `field-info` shows the limit as `max_length`.
 - `fill` and `batch` show a hidden field that gets a value, as the form's own
   script does once a box is ticked or a sum is not zero. `field-info` marks it
   with `hidden`.

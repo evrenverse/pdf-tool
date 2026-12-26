@@ -354,3 +354,28 @@ def test_filled_text_is_drawn_and_old_xfa_data_goes(nested_form_pdf, tmp_path, c
         if (field := widget.get_object())["/Parent"]["/T"] == "Lender"
     )
     assert b"Example LLC" in lender["/AP"]["/N"].get_data()
+
+
+@pytest.mark.parametrize("command", ["fill", "batch"])
+@pytest.mark.parametrize(
+    ("value", "allowed"), [("x" * 101, "at most 100 characters"), (None, "text or a number")]
+)
+def test_a_text_the_field_does_not_take_is_refused(acroform_pdf, command, value, allowed):
+    """reportlab limits a text field to 100 characters unless told otherwise."""
+    before = acroform_pdf.read_bytes()
+    values = {"Company": value}
+    sent = json.dumps(values if command == "fill" else {"fill": values})
+
+    result = runner.invoke(app, [command, str(acroform_pdf), "-"], input=sent)
+
+    assert result.exit_code == 1
+    assert allowed in result.output
+    assert acroform_pdf.read_bytes() == before
+    [company] = [f for f in extract_field_info(str(acroform_pdf)) if f["type"] == "text"]
+    assert company["max_length"] == 100
+
+
+def test_a_number_goes_into_a_field_of_limited_length(acroform_pdf):
+    result = runner.invoke(app, ["fill", str(acroform_pdf), "-"], input='{"Company": 12.5}')
+    assert result.exit_code == 0, result.output
+    assert _read_field(acroform_pdf, "Company")["value"] == "12.5"

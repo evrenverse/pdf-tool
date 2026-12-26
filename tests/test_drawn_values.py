@@ -1,6 +1,7 @@
 """What a filled form shows on the page, not only which value it stores."""
 
 import json
+import re
 
 import pytest
 from pypdf import PdfReader, PdfWriter
@@ -12,6 +13,7 @@ from pypdf.generic import (
     StreamObject,
     TextStringObject,
 )
+from reportlab.pdfbase.pdfmetrics import stringWidth
 from typer.testing import CliRunner
 
 from pdf_tool.cli import app
@@ -50,6 +52,8 @@ def form(acroform_pdf):
             (field_of(writer), field or {}),
             (writer.root_object["/AcroForm"].get_object(), whole or {}),
         ):
+            if "/Rect" in entries:
+                target.pop("/AP", None)  # its drawing has the old size
             for key, value in entries.items():
                 if value is None:
                     target.pop(key, None)
@@ -82,6 +86,76 @@ def test_a_value_is_drawn_wherever_it_stands(form, look, command):
     path = form(look)
     fill(path, "1234,50", command)
     assert "".join(shown(path).split()) == "1234,50"
+
+
+def placed(path):
+    """Every piece of text in the drawing of the field, with the place where it starts."""
+    look = field_of(PdfReader(path))["/AP"]["/N"].get_data().decode("latin-1")
+    pieces, x, y = [], 0.0, 0.0
+    for right, up, text in re.findall(r"(\S+) (\S+) Td\s*\((.*?)\) Tj", look):
+        x, y = x + float(right), y + float(up)
+        pieces.append((x, y, text))
+    return pieces
+
+
+def test_a_long_text_stays_inside_its_box(form):
+    """The author chose a size, and a font the form does not carry."""
+    box = ArrayObject(NumberObject(v) for v in (200, 600, 300, 660))
+    path = form(
+        {
+            "/Ff": NumberObject(1 << 12),
+            "/DA": TextStringObject("/Arial 9 Tf 0 g"),
+            "/Rect": box,
+        }
+    )
+    fill(path, "Example Building Services Ltd, 12 Sample Street\nSpringfield")
+    lines = placed(path)
+    assert [text.strip() for *_, text in lines][-1] == "Springfield"
+    assert len(lines) > 2
+    assert all(x >= 0 and x + stringWidth(text, "Helvetica", 9) <= 100 for x, _, text in lines)
+
+
+@pytest.mark.parametrize("size", [0, 9])
+def test_each_digit_stands_in_its_cell(form, size):
+    look = {
+        "/Ff": NumberObject(1 << 24),
+        "/MaxLen": NumberObject(5),
+        "/DA": TextStringObject(f"/Helv {size} Tf 0 g"),
+    }
+    path = form(look)  # 200 wide: five cells of 40
+    fill(path, "90402")
+    assert [(int(x // 40), text) for x, _, text in placed(path)] == list(enumerate("90402"))
+
+
+def test_the_comma_of_a_price_stays_in_a_low_field(form):
+    low = ArrayObject(NumberObject(v) for v in (200, 600, 300, 609))
+    path = form({"/Q": NumberObject(2), "/DA": TextStringObject("/Helv 9 Tf 0 g"), "/Rect": low})
+    fill(path, "12,50")
+    [(_, y, _)] = placed(path)
+    assert y - 0.15 * 9 > 0  # what hangs below the line
+    assert y + 0.72 * 9 < 9
+    look = field_of(PdfReader(path))["/AP"]["/N"].get_data()
+    assert re.search(rb"0 0 \S+ 9.000 re W", look), "clipped inside the border"
+
+
+@pytest.mark.parametrize("flags", [0, 1 << 12], ids=["one line", "several lines"])
+def test_a_text_too_long_for_its_field_is_named(form, flags):
+    path = form(
+        {"/Ff": NumberObject(flags), "/DA": TextStringObject("/Helv 10 Tf 0 g"), "/MaxLen": None}
+    )
+    for text, warned in (("Example Ltd", []), ("Example Building Services " * 5, ["Company"])):
+        sent = json.dumps({"Company": text})
+        report = runner.invoke(app, ["fill", str(path), "-", "--json"], input=sent).stdout
+        found = [w.split('"')[1] for w in json.loads(report)["warnings"] if "cut off" in w]
+        assert found == warned
+
+
+@pytest.mark.parametrize("size", [0, 9])
+def test_cells_without_a_number_are_none(form, size):
+    da = TextStringObject(f"/Arial {size} Tf 0 g")
+    path = form({"/Ff": NumberObject(1 << 24), "/MaxLen": None, "/DA": da})
+    fill(path, "90402 Sample")
+    assert [text for *_, text in placed(path)] == ["90402 Sample"]
 
 
 @pytest.mark.parametrize("look", [{}, {"/Q": NumberObject(2)}], ids=["left", "right"])
