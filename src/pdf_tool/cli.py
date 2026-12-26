@@ -1,6 +1,12 @@
 """pdf-tool CLI — Safe PDF reading, filling, and signing for AI agents."""
 
+import logging
+
 import typer
+
+# pypdf lists every harmless flaw of a file (dozens of lines per call for some forms); what stops
+# a command is an error message of its own.
+logging.getLogger("pypdf").setLevel(logging.ERROR)
 
 app = typer.Typer(
     name="pdf-tool",
