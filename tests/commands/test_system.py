@@ -39,3 +39,10 @@ def test_unknown_required_dependency_is_usage_error():
     result = runner.invoke(app, ["doctor", "--require", "ghost"])
     assert result.exit_code == 2
     assert "unknown optional dependency" in result.output
+
+
+def test_help_shows_the_whole_command_description():
+    result = runner.invoke(app, ["fill", "--help"])
+    assert result.exit_code == 0
+    assert "field-info" in result.output
+    assert "parent.child" in result.output

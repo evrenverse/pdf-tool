@@ -245,6 +245,8 @@ def field_info(
 
     Reports field_id, type, page, rect plus the values fill needs to know
     BEFORE writing: checkbox on/off values, radio options, choice options.
+    rect lists x0, y0, x1, y1 from the bottom left corner of the page; find,
+    read, write and sign count from the top left.
     Workflow: field-info -> fill --validate-only -> fill.
 
     A field of a dynamic XFA form has no page and no rect; it carries its label

@@ -42,8 +42,9 @@ def find(
 
     Matches line-level page text (multi-word queries like 'Ort, Date' work)
     AND AcroForm field names/values. Workflow: find the label, then
-    'read --fields <name>' for form values or use the bbox for write/overlay
-    coordinates. Exits 1 when nothing matches.
+    'read --fields <name>' for form values or use the bbox (x0, top, x1,
+    bottom) for write, whose y is the text baseline: about a fifth of the font
+    size above the bottom. Exits 1 when nothing matches.
     """
     if not file.exists():
         typer.echo(f"Error: file not found: {file}", err=True)
