@@ -123,7 +123,9 @@ def main() -> None:
         found = json.loads(run(binary, "find", str(source), "Invoice total", "--json"))
         if found["total"] != 1:
             raise RuntimeError(f"expected one label match, got {found['total']}")
-        run(binary, "read", str(source), "--page", "0", "--json")
+        text = run(binary, "read", str(source), "--page", "0", "--text")
+        if "Invoice total 1000.00" not in text:
+            raise RuntimeError(f"expected the plain text of the page, got {text}")
         run(binary, "write", str(source), str(changes), "--output", str(output))
         final = json.loads(run(binary, "read", str(output), "--page", "0", "--json"))
         words = {word["text"] for word in final["words"]}
