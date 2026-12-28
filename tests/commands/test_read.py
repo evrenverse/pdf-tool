@@ -771,3 +771,55 @@ def test_read_no_rotation_warning_on_straight_page(simple_pdf, tmp_path):
     result = runner.invoke(app, ["read", str(rotated), "--page", "1"])
     assert result.exit_code == 0
     assert "rotated" not in result.stderr.lower()
+
+
+def test_read_help_keeps_the_bounding_box_shape():
+    result = runner.invoke(app, ["read", "--help"])
+    assert result.exit_code == 0
+    assert result.output.count("[x0,y0,x1,y1]") == 2
+
+
+def test_read_text_prints_the_selected_pages_without_positions(multipage_pdf):
+    args = ["read", str(multipage_pdf), "--pages", "0,2", "--text"]
+    result = runner.invoke(app, args)
+    assert result.exit_code == 0, result.output
+    assert result.stdout == (
+        "Page: 0\nPage 1 Title\nContent on page 1\n\nPage: 2\nPage 3 Title\nContent on page 3\n\n"
+    )
+
+    pages = json.loads(runner.invoke(app, [*args, "--json"]).stdout)
+    assert pages == [
+        {"page": 0, "text": "Page 1 Title\nContent on page 1"},
+        {"page": 2, "text": "Page 3 Title\nContent on page 3"},
+    ]
+
+    single = runner.invoke(app, ["read", str(multipage_pdf), "--page", "1", "--text", "--json"])
+    assert json.loads(single.stdout) == {"page": 1, "text": "Page 2 Title\nContent on page 2"}
+
+
+def test_read_text_keeps_form_values(filled_form_pdf):
+    result = runner.invoke(app, ["read", str(filled_form_pdf), "--text"])
+    assert result.exit_code == 0
+    assert '[FORM]  "Company": "Acme LLC"' in result.stdout
+
+    result = runner.invoke(app, ["read", str(filled_form_pdf), "--page", "0", "--text", "--json"])
+    values = {f["field_id"]: f["value"] for f in json.loads(result.stdout)["form_fields"]}
+    assert values["Company"] == "Acme LLC"
+
+
+def test_read_text_hints_at_a_scan(tmp_path):
+    from pypdf import PdfWriter
+
+    scan = tmp_path / "scan.pdf"
+    writer = PdfWriter()
+    writer.add_blank_page(595, 842)
+    writer.write(scan)
+    result = runner.invoke(app, ["read", str(scan), "--text"])
+    assert result.exit_code == 0
+    assert "no text layer" in result.stderr
+
+
+def test_read_text_rejects_other_outputs(simple_pdf):
+    result = runner.invoke(app, ["read", str(simple_pdf), "--text", "--tables"])
+    assert result.exit_code == 1
+    assert "--text excludes" in result.stderr

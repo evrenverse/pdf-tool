@@ -341,6 +341,14 @@ def read(
     clip_range: str | None = typer.Option(
         None, "--range", "-r", help="Clip region: x0,y0,x1,y1 (top-left origin)."
     ),
+    text: bool = typer.Option(
+        False,
+        "--text",
+        help=(
+            "Plain text of each page without positions: far shorter, for prose. "
+            'With --json: {"page": 0, "text": "..."} per page.'
+        ),
+    ),
     output_json: bool = typer.Option(False, "--json", help="Output as JSON."),
     image: Path | None = typer.Option(
         None,
@@ -364,7 +372,7 @@ def read(
         ),
     ),
 ) -> None:
-    """Extract text with positions from PDF pages.
+    """Extract text from PDF pages, by default word by word with positions.
 
     Scattered reads happen in ONE invocation — never loop per item:
     use --pages 0,2,5 for a sparse page set and --fields Company,Date
@@ -386,6 +394,10 @@ def read(
 
     if values_only and fields is None:
         typer.echo("Error: --values-only requires --fields", err=True)
+        raise typer.Exit(code=1)
+
+    if text and (fields is not None or tables or table is not None or image is not None):
+        typer.echo("Error: --text excludes --fields, --tables, --table and --image", err=True)
         raise typer.Exit(code=1)
 
     if fields is not None or form is not None:
@@ -543,7 +555,7 @@ def read(
 
         for page_num, pg in pages_to_read:
             rotation = (getattr(pg, "rotation", 0) or 0) % 360
-            if rotation:
+            if rotation and not text:
                 typer.echo(
                     f"Warning: page {page_num} is rotated ({rotation}°); read/write "
                     "coordinates disagree — text positions are reported in rotated "
@@ -553,39 +565,36 @@ def read(
 
         all_pages_data = []
         for page_num, pg in pages_to_read:
-            page_width = round(float(pg.width), 1)
-            page_height = round(float(pg.height), 1)
+            target = pg.crop(clip) if clip else pg
 
-            target = pg
-            if clip:
-                target = pg.crop(clip)
-
-            words = target.extract_words()
-            word_list = [
-                {
-                    "text": word["text"],
-                    "x0": round(float(word["x0"]), 1),
-                    "y0": round(float(word["top"]), 1),
-                    "x1": round(float(word["x1"]), 1),
-                    "y1": round(float(word["bottom"]), 1),
+            page_data: dict = {"page": page_num}
+            if text:
+                page_data["text"] = target.extract_text()
+            else:
+                page_data["size"] = {
+                    "width": round(float(pg.width), 1),
+                    "height": round(float(pg.height), 1),
                 }
-                for word in words
-            ]
+                page_data["words"] = [
+                    {
+                        "text": word["text"],
+                        "x0": round(float(word["x0"]), 1),
+                        "y0": round(float(word["top"]), 1),
+                        "x1": round(float(word["x1"]), 1),
+                        "y1": round(float(word["bottom"]), 1),
+                    }
+                    for word in target.extract_words()
+                ]
 
             # Filter form fields for this page
             page_form_fields = [f for f in form_fields if f["page"] == page_num]
 
-            page_data: dict = {
-                "page": page_num,
-                "size": {"width": page_width, "height": page_height},
-                "words": word_list,
-            }
             if page_form_fields:
                 page_data["form_fields"] = page_form_fields
 
             all_pages_data.append(page_data)
 
-        if sum(len(p["words"]) for p in all_pages_data) == 0 and not form_fields:
+        if not form_fields and not any(p["text" if text else "words"] for p in all_pages_data):
             typer.echo(
                 "Hint: no text layer found — likely a scanned PDF; render it visually "
                 "instead (read --image <dir>) and inspect the PNGs",
@@ -598,11 +607,14 @@ def read(
             typer.echo(json.dumps(payload, indent=2, ensure_ascii=False))
         else:
             for page_data in all_pages_data:
-                size = page_data["size"]
-                typer.echo(f"Page: {page_data['page']} | Size: {size['width']}x{size['height']} pt")
-                for i, word in enumerate(page_data["words"], 1):
-                    coords = f"({word['x0']}, {word['y0']})-({word['x1']}, {word['y1']})"
-                    typer.echo(f'[L{i}]  "{word["text"]}" {coords}')
+                if text:
+                    typer.echo(f"Page: {page_data['page']}\n{page_data['text']}")
+                else:
+                    size = f"{page_data['size']['width']}x{page_data['size']['height']} pt"
+                    typer.echo(f"Page: {page_data['page']} | Size: {size}")
+                    for i, word in enumerate(page_data["words"], 1):
+                        coords = f"({word['x0']}, {word['y0']})-({word['x1']}, {word['y1']})"
+                        typer.echo(f'[L{i}]  "{word["text"]}" {coords}')
                 # Print form field values
                 for ff in page_data.get("form_fields", []):
                     typer.echo(f'[FORM]  "{ff["field_id"]}": "{ff["value"]}"')
