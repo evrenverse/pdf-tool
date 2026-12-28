@@ -159,3 +159,23 @@ def test_batch_json_envelope(form_pdf, tmp_path):
     assert data["count"] == 1
     assert any("Filled" in op for op in data["operations"])
     assert data["output"] == "out.pdf"
+
+
+def test_batch_write_converts_coordinates_like_write(simple_pdf, tmp_path):
+    """PDF and image coordinates land where the write command puts them."""
+    pdf_coords = {"page": 0, "x": 100, "y": 100, "text": "PDFCOORD"}
+    pdf_coords |= {"pdf_width": 595, "pdf_height": 842}
+    image_coords = {"page": 0, "x": 500, "y": 500, "text": "IMGCOORD"}
+    image_coords |= {"image_width": 1190, "image_height": 1684}
+    overlays = [pdf_coords, image_coords]
+
+    def positions(command, payload):
+        output = tmp_path / f"{command}.pdf"
+        args = [command, str(simple_pdf), "-", "--output", str(output)]
+        assert runner.invoke(app, args, input=json.dumps(payload)).exit_code == 0
+        found = runner.invoke(app, ["find", str(output), "COORD", "--json"])
+        return json.loads(found.output)["matches"]
+
+    written = positions("write", overlays)
+    assert len(written) == 2
+    assert positions("batch", {"write": overlays}) == written

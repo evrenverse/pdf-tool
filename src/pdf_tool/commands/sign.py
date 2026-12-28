@@ -179,7 +179,9 @@ def sign(
         "--no-passphrase",
         help="The certificate intentionally has an empty passphrase.",
     ),
-    output: Path | None = typer.Option(None, "--output", "-o", help="Output file path."),
+    output: Path | None = typer.Option(
+        None, "--output", "-o", help="Output file path. Default: overwrite the input file."
+    ),
 ) -> None:
     """Place signature image and optionally apply cryptographic signature."""
     if not file.exists():
