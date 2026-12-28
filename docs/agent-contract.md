@@ -27,7 +27,7 @@ performs read-only runtime checks and can require Poppler with
   exits `1`; CLI usage, resource-policy, and failed explicitly required
   dependency checks exit `2`.
 - Agents should inspect, scope reads, keep an original, mutate transactionally,
-  and verify the output with `info`, `read`, or `field-info`.
+  and verify the output with `read --fields`, `find`, or a rendered page.
 - Certificate passphrases belong in a mode-0600 file, a secret environment
   variable, or an interactive prompt—never arguments or batch JSON.
 

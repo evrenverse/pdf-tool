@@ -16,8 +16,8 @@ and any suggested mitigation.
 PDFs are complex, attacker-controlled inputs. This CLI delegates parsing,
 rendering, form handling, and signing to maintained open-source libraries.
 Run untrusted documents with the least filesystem access practical and keep the
-locked dependencies current. `read --image` also trusts the installed Poppler
-utilities.
+locked dependencies current. `read --image <directory>` also trusts the
+installed Poppler utilities.
 
 The CLI has no telemetry and performs no runtime network requests. Mutating
 commands write a same-directory temporary file and atomically replace the
