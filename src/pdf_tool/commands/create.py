@@ -237,7 +237,13 @@ def create(
     title: Annotated[str | None, typer.Option("--title", help="PDF title metadata.")] = None,
     page_size: Annotated[str, typer.Option("--page-size", help="Page size: a4 or letter.")] = "a4",
 ) -> None:
-    """Create a new PDF from Markdown content with an embedded font."""
+    """Create a new PDF from Markdown content with an embedded font.
+
+    Reads CommonMark with pipe tables: three heading sizes, emphasis, links,
+    nested lists, quotes, fenced code and rules. An image is replaced by its
+    alternative text; strikethrough and task lists stay as typed, and footnotes
+    are not supported.
+    """
     from pdf_tool.commands.common import read_utf8
 
     if source == "-":

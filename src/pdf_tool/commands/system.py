@@ -72,7 +72,7 @@ def capabilities(
     typer.echo("Addressing: zero-based PDF pages and named AcroForm fields")
     typer.echo("Writes: validated and atomically published")
     typer.echo("Runtime network access: none")
-    typer.echo("Optional dependency: Poppler (page image rendering)")
+    typer.echo("Optional dependency: Poppler (read --image <directory>)")
 
 
 def version(
@@ -153,7 +153,7 @@ def doctor(
             "name": "poppler",
             "required": "poppler" in required,
             "ok": poppler_path is not None,
-            "detail": poppler_path or "not found; required only for page image rendering",
+            "detail": poppler_path or "not found; required only for read --image <directory>",
         }
     )
     failed_required = any(check["required"] and not check["ok"] for check in checks)

@@ -350,18 +350,21 @@ def fill(
     changes: str = typer.Argument(
         ..., help="Path to JSON file with field values, or '-' for stdin."
     ),
-    output: Path | None = typer.Option(None, "--output", "-o", help="Output file path."),
+    output: Path | None = typer.Option(
+        None, "--output", "-o", help="Output file path. Default: overwrite the input file."
+    ),
     flatten: bool = typer.Option(False, "--flatten", help="Lock fields after filling."),
     validate_only: bool = typer.Option(
         False,
         "--validate-only",
         help=(
-            "Check the values JSON against the form WITHOUT writing anything: "
-            "field existence plus checkbox/radio allowed values (see field-info). "
+            "Check the values JSON against the form WITHOUT writing anything, as "
+            "a normal fill does before it writes: field names, checkbox and radio "
+            "values, text length. A choice field takes any text: compare it with "
+            "choice_options from field-info. "
             "--output and --flatten are ignored in this mode. Exit 0 only if "
             "every field is valid. Combine with --json for machine-readable "
-            "verdicts. Validate-OK guarantees fill produces exactly the "
-            "validated state."
+            "verdicts."
         ),
     ),
     output_json: bool = typer.Option(
@@ -373,13 +376,14 @@ def fill(
         ),
     ),
 ) -> None:
-    """Fill AcroForm fields by name.
+    """Fill AcroForm fields and dynamic XFA forms by name.
 
     Use 'pdf-tool field-info' to discover field names, checkbox on-values and
     radio options first, and 'fill --validate-only' to dry-run the values JSON
     before writing. A checkbox takes true, false or its on/off string (e.g.
     "Yes"/"Off"), a radio group the value or label of an option (e.g. "1") or
     its index in radio_options; any other value is refused, nothing written.
+    A nested field goes by its full name, parent.child.
 
     A dynamic XFA form ("Please wait..." on its only page) is filled in its own
     data; a value for the next row of a repeated group adds that row.
