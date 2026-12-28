@@ -220,12 +220,15 @@ def write(
         help=(
             "Path to JSON file with text overlays, or '-' for stdin. Schema: "
             '[{"page": 0, "x": 100, "y": 200, "text": "...", "font": "Helvetica", '
-            '"font_size": 11}]. Coordinates: top-left origin by default; add '
+            '"font_size": 11}]. y is the text baseline. '
+            "Coordinates: top-left origin by default; add "
             "image_width+image_height for image-pixel coordinates (from a rendered "
             "PNG), or pdf_width+pdf_height for bottom-left PDF coordinates."
         ),
     ),
-    output: Path | None = typer.Option(None, "--output", "-o", help="Output file path."),
+    output: Path | None = typer.Option(
+        None, "--output", "-o", help="Output file path. Default: overwrite the input file."
+    ),
 ) -> None:
     """Write text at x,y coordinates (overlay). For PDFs without form fields."""
     if not file.exists():

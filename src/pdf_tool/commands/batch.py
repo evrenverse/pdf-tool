@@ -90,7 +90,9 @@ def batch(
     operations: str = typer.Argument(
         ..., help="Path to JSON file with operations, or '-' for stdin."
     ),
-    output: Path | None = typer.Option(None, "--output", "-o", help="Output file path."),
+    output: Path | None = typer.Option(
+        None, "--output", "-o", help="Output file path. Default: overwrite the input file."
+    ),
     output_json: bool = typer.Option(
         False,
         "--json",
@@ -100,7 +102,7 @@ def batch(
     """Combined fill + write + sign in one atomic, all-or-nothing operation.
 
     The fill step applies the same validation + value normalization as the
-    fill command (unknown fields and invalid checkbox/radio values abort);
+    fill command (an unknown field or a value the form does not take aborts);
     write and sign op objects are validated upfront.
     """
     if not file.exists():
@@ -184,10 +186,15 @@ def batch(
 
         # Step 2: Write
         if ops.get("write"):
-            from pdf_tool.commands.write import _apply_overlays
+            from pdf_tool.commands.write import (
+                _apply_overlays,
+                _detect_and_transform_overlays,
+                _get_page_dimensions,
+            )
 
             next_path = str(Path(tmpdir) / "after_write.pdf")
-            _apply_overlays(current, ops["write"], next_path)
+            overlays = _detect_and_transform_overlays(ops["write"], *_get_page_dimensions(current))
+            _apply_overlays(current, overlays, next_path)
             current = next_path
             op_count += 1
             summary.append(f"Written: {len(ops['write'])} text overlays")
