@@ -25,9 +25,9 @@ saved state of a dynamic XFA form; the form commands ask it first. Bundled schem
 `src/pdf_tool/schemas`. `evals` invokes the real CLI through synthetic
 locate-edit-verify and form workflows.
 
-`read --image` is the only command that requires an external executable:
-Poppler's `pdftoppm`. Cryptographic signing uses local certificate material and
-pyHanko; secrets are never accepted as command-line values.
+`read --image <directory>` is the only command that requires an external
+executable: Poppler's `pdftoppm`. Cryptographic signing uses local certificate
+material and pyHanko; secrets are never accepted as command-line values.
 
 ## Design constraints
 

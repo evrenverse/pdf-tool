@@ -22,9 +22,11 @@ document tools when the task only concerns PDF files.
    cp -R skills/pdf-tool .agents/skills/pdf-tool
    ```
 
+   For Claude Code, copy it to `.claude/skills/pdf-tool` instead.
+
 6. Run `pdf-tool capabilities --json` and `pdf-tool doctor --json` before
-   choosing a workflow. Use `pdf-tool schema <name>` instead of guessing
-   structured input.
+   choosing a workflow. Use `pdf-tool schema batch` instead of guessing
+   the JSON for `batch`, `fill`, or `write`.
 7. Inspect first, make a backup, edit, and verify the output.
 
 ## Contributing

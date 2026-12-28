@@ -11,8 +11,8 @@
 
 PDF input is untrusted. pypdf, pdfplumber/pdfminer, PyPDFForm, ReportLab,
 Pillow, and pyHanko are parser or mutation trust boundaries. Poppler joins the
-trusted computing base only for page rendering. Local signing material is
-trusted but secret.
+trusted computing base only for `read --image <directory>`. Local signing
+material is trusted but secret.
 
 ## Main threats and controls
 

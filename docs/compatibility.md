@@ -5,7 +5,7 @@
 | Python | 3.12, 3.13, 3.14 |
 | Operating systems | Linux |
 | Document format | PDF files supported by the locked parser stack |
-| Optional integration | Poppler for `read --image` |
+| Optional integration | Poppler for `read --image <directory>` |
 | Package installation | Git checkout or release wheel through `uv tool` |
 
 CI tests all supported Python minors on Linux, including a job without the

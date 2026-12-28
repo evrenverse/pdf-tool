@@ -62,9 +62,10 @@ uv run pytest
 
 Python 3.12 or newer is required.
 
-Rendering pages with `read --image` additionally requires Poppler
-(`pdftoppm`) on `PATH`. For example, install `poppler-utils` on Debian/Ubuntu
-or `poppler` with Homebrew. All other commands work without Poppler.
+Rendering pages into a directory with `read --image <directory>` additionally
+requires Poppler (`pdftoppm`) on `PATH`. For example, install `poppler-utils` on
+Debian/Ubuntu or `poppler` with Homebrew. Everything else works without Poppler,
+including a single page with `read --page N --image page.png`.
 
 ## Install the Agent Skill
 
@@ -89,14 +90,15 @@ pdf-tool field-info form.pdf --json
 # Find text or fields without dumping every page
 pdf-tool find form.pdf "Invoice total" --pages 0-3 --json
 
-# Read a page range or selected form values
+# Read plain text, words with their positions, or selected form values
+pdf-tool read form.pdf --pages 0-3 --text
 pdf-tool read form.pdf --pages 0,2,5 --json
 pdf-tool read form.pdf --fields Company,Date,TermsAccepted --values-only
 
 # Validate and fill an AcroForm
 echo '{"Company":"Example LLC","TermsAccepted":true}' \
   | pdf-tool fill form.pdf - --validate-only --json
-echo '{"Company":"Example LLC"}' | pdf-tool fill form.pdf -
+echo '{"Company":"Example LLC"}' | pdf-tool fill form.pdf - --output filled.pdf
 
 # The same for a dynamic XFA form ("Please wait..." in most viewers)
 pdf-tool read xfa.pdf
@@ -105,7 +107,7 @@ echo '{"Bidder/Name":"Example LLC","Item[1]/Text":"A second row"}' \
 
 # Overlay text, split, merge, or create a new document
 echo '[{"page":0,"x":200,"y":150,"text":"Approved"}]' \
-  | pdf-tool write form.pdf -
+  | pdf-tool write form.pdf - --output approved.pdf
 pdf-tool split form.pdf --pages 0-2,5 --output extract.pdf
 pdf-tool merge a.pdf b.pdf --output merged.pdf
 pdf-tool create output.pdf source.md
@@ -160,7 +162,8 @@ pdf-tool sign document.pdf \
   --certificate signer.p12 \
   --passphrase-file certificate-passphrase.txt \
   --page 0 \
-  --position 350,650,150,50
+  --position 350,650,150,50 \
+  --output signed.pdf
 ```
 
 For automation, provide `PDF_TOOL_CERT_PASSPHRASE` through the agent or CI
@@ -186,8 +189,9 @@ has an empty passphrase.
 
 Pages are zero-indexed. Coordinates use a top-left origin by default. Add
 `image_width` and `image_height` for rendered-image coordinates, or
-`pdf_width` and `pdf_height` for bottom-left PDF coordinates. Rotated pages
-produce a warning because viewer and media-box coordinates differ.
+`pdf_width` and `pdf_height` for bottom-left PDF coordinates; `batch` reads them
+the same way. `y` is the text baseline. Rotated pages produce a warning because
+viewer and media-box coordinates differ.
 
 Overlay text uses the standard PDF fonts. They lack letters outside WinAnsi, such
 as "ğ" or "ł"; text with one of those is written in an embedded font, as is every

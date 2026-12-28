@@ -5,6 +5,14 @@ Versioning and keeps an [Unreleased] section.
 
 ## [Unreleased]
 
+- `read --text` prints the plain text of each page without positions, for the
+  same pages as the rest of `read`. With `--json` each page has its text under
+  `text`. Values of form fields and the hint for a scanned page stay.
+- `batch` places text at `pdf_width`/`pdf_height` and `image_width`/
+  `image_height` coordinates where `write` does. It accepted them and counted
+  from the top left corner all the same.
+- `--help` shows the whole description of a command, and `read --help` the shape
+  of the boxes that `--overlay` takes. The help no longer has colors and frames.
 - A file with harmless flaws no longer prints a line per flaw on stderr with every
   command ("Ignoring wrong pointing object").
 - `info`, `field-info`, `read`, and `fill` work on dynamic XFA forms, the ones
