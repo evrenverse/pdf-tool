@@ -140,6 +140,22 @@ def _validate_overlays(overlays: object, total_pages: int) -> str | None:
     return None
 
 
+def _warn_rotated_pages(reader: PdfReader, overlays: list[dict]) -> None:
+    """Warn on stderr about each rotated page that gets an overlay.
+
+    read reports rotated/viewer space, the overlay is placed against the
+    unrotated mediabox — coordinates from read will land wrong.
+    """
+    for pg_num in sorted({item["page"] for item in overlays}):
+        rotation = (reader.pages[pg_num].rotation or 0) % 360
+        if rotation:
+            typer.echo(
+                f"Warning: page {pg_num} is rotated ({rotation}°); read/write "
+                "coordinates disagree — overlay is placed on the unrotated mediabox",
+                err=True,
+            )
+
+
 def _get_page_dimensions(file_path: str) -> tuple[dict[int, float], dict[int, float]]:
     """Get page heights and widths from a PDF using pdfplumber."""
     heights: dict[int, float] = {}
@@ -265,17 +281,7 @@ def write(
         typer.echo(f"Error: {error}", err=True)
         raise typer.Exit(code=1)
 
-    # Rotated pages: read reports rotated/viewer space, the overlay is placed
-    # against the unrotated mediabox — coordinates from read will land wrong.
-    targeted = sorted({item.get("page", 0) for item in overlays})
-    for pg_num in targeted:
-        rotation = (reader.pages[pg_num].rotation or 0) % 360
-        if rotation:
-            typer.echo(
-                f"Warning: page {pg_num} is rotated ({rotation}°); read/write "
-                "coordinates disagree — overlay is placed on the unrotated mediabox",
-                err=True,
-            )
+    _warn_rotated_pages(reader, overlays)
 
     # Auto-detect coordinate system and transform overlays
     page_heights, page_widths = _get_page_dimensions(str(file))

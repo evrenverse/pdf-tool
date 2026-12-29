@@ -179,3 +179,26 @@ def test_batch_write_converts_coordinates_like_write(simple_pdf, tmp_path):
     written = positions("write", overlays)
     assert len(written) == 2
     assert positions("batch", {"write": overlays}) == written
+
+
+def test_batch_warns_on_rotated_page_like_write(simple_pdf, tmp_path):
+    from tests.commands.test_read import _rotated_pdf
+
+    rotated = _rotated_pdf(simple_pdf, tmp_path / "rot.pdf")
+    # Page 0 is rotated, page 1 is not; two texts on a page warn once
+    overlays = [{"page": page, "x": 100, "y": 100, "text": "X"} for page in (0, 0, 1)]
+    results = [
+        runner.invoke(
+            app,
+            [command, str(rotated), "-", "--output", str(tmp_path / f"{command}.pdf"), *options],
+            input=json.dumps(changes),
+        )
+        for command, options, changes in (
+            ("write", [], overlays),
+            ("batch", ["--json"], {"write": overlays}),
+        )
+    ]
+    assert [result.exit_code for result in results] == [0, 0]
+    assert results[1].stderr.count("page 0 is rotated (90°)") == 1
+    assert results[1].stderr == results[0].stderr
+    assert json.loads(results[1].stdout)["count"] == 1

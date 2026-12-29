@@ -158,13 +158,14 @@ def batch(
 
     # Upfront op validation (all-or-nothing: nothing runs on a bad op object)
     if ops.get("write"):
-        from pdf_tool.commands.write import _validate_overlays
+        from pdf_tool.commands.write import _validate_overlays, _warn_rotated_pages
 
-        total_pages = len(PdfReader(str(file)).pages)
-        error = _validate_overlays(ops["write"], total_pages)
+        reader = PdfReader(str(file))
+        error = _validate_overlays(ops["write"], len(reader.pages))
         if error is not None:
             typer.echo(f"Error: {error}", err=True)
             raise typer.Exit(code=1)
+        _warn_rotated_pages(reader, ops["write"])
     output_path = str(output) if output else str(file)
     op_count = 0
     summary = []
