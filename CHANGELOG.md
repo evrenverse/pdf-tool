@@ -5,6 +5,7 @@ Versioning and keeps an [Unreleased] section.
 
 ## [Unreleased]
 
+- `batch` warns when it places text on a rotated page, as `write` does.
 - `read --text` prints the plain text of each page without positions, for the
   same pages as the rest of `read`. With `--json` each page has its text under
   `text`. Values of form fields and the hint for a scanned page stay.
